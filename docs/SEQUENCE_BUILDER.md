@@ -75,10 +75,13 @@ text. It reports adding such a command to a timed sequence as an error.
 | error | A command contains the delimiter | It would split into separate commands |
 | error | A command is a delay or an IF | Time comes from the timeline, conditions from the IF field |
 | error | A step runs this sequence itself | Refused by the cycle guard (docs/SEQUENCE_INVENTORY.md §3c) |
+| error | A repeat (`;R`) that is not `;R<sequence>,<ms>,<most runs>[,UNTIL,<condition>]`, runs more often than every 100 ms or less often than every 30 minutes, at most 0 or over 10,000 times, or repeats this sequence itself | Each refused when the repeat starts (`WCB_SeqRepeat.cpp` `seqRepeatCommand`, docs/SEQUENCE_INVENTORY.md §3e) |
 | error | A field is out of its declared range, or a required one is empty | The library's `params` |
 | error | Over 3,999 characters | The store's limit (docs/SEQUENCE_INVENTORY.md §3d) |
 | warn | A step runs a sequence that has delays of its own, and steps follow it | One timed chain runs at a time: starting the second replaces the first, and this sequence's remaining steps never run (`command_timer.cpp:105`) |
 | warn | A step runs a sequence this board does not have | A recall inside a body runs this board's copy only (`WCB.ino:8471`) |
+| warn | A step repeats a sequence this board does not have | The board refuses to start the repeat |
+| warn | A step repeats a sequence that has delays of its own | Each run of the repeat starts a timed chain and replaces the one running then, this sequence's own included when steps follow the repeat |
 | warn | Over 2,400 characters, for a board that does not say it takes 3,999 | A classic ESP32 on firmware before 2026-10-24 runs short of heap saving more (docs/SEQUENCE_INVENTORY.md §3b); one on later firmware says `mgmt.rx24`, and an ESP32-S3 always took it (app.js `boardTakesLongSave`) |
 | warn | A device command went to a port by default | No board has a port labelled for that device |
 | info | IF in a timed sequence | Conditions are evaluated when the chain is read, at the start, not when their step fires |
@@ -166,7 +169,7 @@ each WCB verb translated both ways (`sbToCanon` / `sbFromCanon`). Device strings
 ## 5. On the page
 
 - **Lanes.** Each lane is the device a command reaches (`sbLaneOf`): a Maestro id, the MP3 Trigger, a WLED id,
-  Sequences, Variables, and so on. A device string the library knows is its device's lane, named by the device with
+  Sequences (a run, `;C`, and a repeat, `;R`), Variables, and so on. A device string the library knows is its device's lane, named by the device with
   the port underneath ("FlthyHPs Holoprojectors / This board · S1"), so two devices on one port are two lanes. Only a
   string the library does not know shares a lane by port. A lane per port put every unlabelled device in one "S1" lane
   in one colour. Steps too close to label at the current zoom stack into rows, and past three rows they shrink to
@@ -257,6 +260,7 @@ Newest first. One row per change that altered what this document describes.
 
 | Date | Commit | Change | Why |
 |---|---|---|---|
+| 2026-12-06 | branch `storage-8mb` | §2, §5: a repeat (`;R`) is a step in the Sequences lane (`sbLaneOf`), read by `sbRepeatOf`; `sbAnalyze` flags what the board refuses when it starts one, a repeat of a missing sequence, and one of a timed sequence. The command library is unchanged: it is NaviCore's, byte for byte. | The firmware's new `;R` (docs/SEQUENCE_INVENTORY.md §3e). Without this it drew in "Other commands" with no checks. |
 | 2026-11-05 | (this commit) | Zoom out goes until the view spans 30 minutes or the whole sequence, whichever is longer (`sbPpsMin`), in place of a fixed 10 px/s; ruler steps to 12 h, `h:mm:ss` labels | Greg: zoom out "looks like its capped at 3:30 ... the timer can support much longer" |
 | 2026-10-25 | `88e0531` | §5 and §7: NaviCore's action timeline (button taps, switch positions) uses this palette and these home slots, held equal by a unit test | Greg: "i kind of like that [the timeline] and want to implement it on the navicore as well" |
 | 2026-10-21 | `f733e1a` | A step's box stands apart from its dot, `SB_EV_GAP` (10 px) to the right; the dot alone sits at the time | Greg: "move the text off to the right slightly of the dot. not connected" |

@@ -186,6 +186,7 @@ unsigned commandQueueSpaces();
 #define SEQ_QUEUE_RESERVE 16
 
 void recallCommandSlot(const String &key, int sourceID);
+bool recallSequenceTop(const String &key, int sourceID);   // the same; true when the body was queued (or timed)
 // void loadStoredCommandsFromPreferences();
 bool saveStoredCommandsToPreferences(const String &message);   // true when stored
 // The same from "<key>,<value>" characters, the value read in place: ?SEQ,SAVE's path (handleSingleCommand), so a

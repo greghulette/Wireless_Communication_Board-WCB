@@ -697,25 +697,28 @@ uint32_t seqKeyHash(const String &key) {
     return h;
 }
 
-// Recall a Stored Command
-void recallCommandSlot(const String &key, int sourceID) {
+// Recall a Stored Command. recallSequenceTop says whether the body went into the queue (or the timer engine); a repeat
+// (;R, WCB_SeqRepeat.cpp) ends when a pass does not. recallCommandSlot is the same call for the callers that ignore it.
+void recallCommandSlot(const String &key, int sourceID) { recallSequenceTop(key, sourceID); }
+
+bool recallSequenceTop(const String &key, int sourceID) {
     if (key.length() > SEQ_KEY_MAX_LEN) {   // never stored; NVS would match the shorter key's first 15 characters
         Serial.printf("No command stored under key: '%s'\n", key.c_str());
-        return;
+        return false;
     }
     if (seqKeyReserved(key)) {              // key_list would run the sequence list as a command
         Serial.printf("'%s' is a reserved name, not a sequence.\n", key.c_str());
-        return;
+        return false;
     }
     String recalledCommand;
     const int got = seqStoreGet(key, recalledCommand);
     if (got < 0) {
         Serial.printf("Could not read sequence '%s' (%s) - not run.\n", key.c_str(), seqStoreError(got));
-        return;
+        return false;
     }
     if (got == SEQ_NOTFOUND || recalledCommand.isEmpty()) {
         Serial.printf("No command stored under key: '%s'\n", key.c_str());
-        return;
+        return false;
     }
 
     // "Recalling command for key ..." is printed below, once the queue reserve has accepted the expansion: a refused
@@ -747,7 +750,7 @@ void recallCommandSlot(const String &key, int sourceID) {
     if (stripped.isEmpty()) {
         Serial.printf("Recalling command for key '%s': %s\n", key.c_str(), recalledCommand.c_str());
         Serial.println("Sequence contained only comments — nothing to execute.");
-        return;
+        return false;
     }
 
     // A recalled body may itself be a ?SEQ,SAVE / ?CS / ?MGMT chain whose value holds ';t'. A body runs grouped only
@@ -770,7 +773,7 @@ void recallCommandSlot(const String &key, int sourceID) {
         if (commandQueueSpaces() < need + SEQ_QUEUE_RESERVE) {
             Serial.printf("Command queue nearly full — not expanding nested sequence '%s'. "
                           "Space repeated calls with ;T.\n", key.c_str());
-            return;
+            return false;
         }
     } else if (!viaTimer) {
         // A TOP-LEVEL body (;C, ONFIN, ONERR) is refused whole too when it cannot fit: it used to run its first part,
@@ -782,7 +785,7 @@ void recallCommandSlot(const String &key, int sourceID) {
         if (room < need) {
             Serial.printf("Sequence '%s' has %u commands and the command queue has room for %u — not run. "
                           "Split it with ;T, or into smaller sequences.\n", key.c_str(), need, room);
-            return;
+            return false;
         }
     }
 
@@ -822,6 +825,7 @@ void recallCommandSlot(const String &key, int sourceID) {
     lastReceivedViaESPNOW = _savedEspNowOrigin;
     inSequenceBody        = _savedSeqBody;
     if (onLoop) seqCurPath = _savedPath;
+    return true;
 }
 
 // Save a stored sequence ("<key>,<value>", from ?SEQ,SAVE / ?C). True when it was stored.

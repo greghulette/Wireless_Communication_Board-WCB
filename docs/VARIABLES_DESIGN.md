@@ -118,6 +118,11 @@ parseCommandsAndEnqueue / parseCommandGroups, while walking the tokens:
   `;V,x,1^IF,x=1^cmd` reads the OLD value of `x` (stale-by-one). Correct
   pattern: one sequence sets the flag, another tests it:
   `?SEQ,SAVE,arm,;V,x,1` … `?SEQ,SAVE,fire,IF,x=1^cmd`.
+- **To test a value again and again, repeat the sequence.** `;Rpoll,400,20,UNTIL,done=1`
+  runs `poll` fresh every 400 ms, so its IFs see the variables as they are at
+  each run, and stops once `done=1` (or after 20 runs). `UNTIL` takes this
+  section's condition syntax and is checked before each run
+  ([SEQUENCE_INVENTORY.md](SEQUENCE_INVENTORY.md) §3e).
 
 ---
 
@@ -193,5 +198,6 @@ Newest first. One row per change that altered what this document describes.
 
 | Date | Commit | Change | Why |
 |---|---|---|---|
+| 2026-12-06 | branch `storage-8mb` | §3: `;R`'s `UNTIL` uses this condition syntax, checked before each fresh run of the repeated sequence. `evaluateIfCondition(expr, bad)` says a malformed expression apart from a false one. | A poll until a value changes needed the same calls pasted twenty times, since a chain reads its IFs once. A typo'd `UNTIL` would have run silently to its maximum. |
 | 2026-09-27 | `cc2a8a9` | A persistent set or clear that NVS refuses prints no confirmation and leaves RAM as it was; an empty store removes the key. | On a full store `?VAR,SET` printed the ERROR and then its `[persistent]` ACK, so the Wizard counted a value that was gone at the next boot, and a cleared variable came back (WCB coverage re-scan #13). |
 | 2026-08-06 | — | Split variables into **volatile** (`;V`, now the default — RAM-only) and **persistent** (`;VP` / `?VAR,SET` — NVS). `;VP` promotes a volatile var; `;V` never demotes a persistent one. Dropped the no-comma `;Vname` shorthand; `?VAR,LIST` now shows the type. Also corrected §5 (backup emits `?VAR,SET`, not `;V`). | A `;V` in a fast loop rewrote the whole NVS blob on every value change — hundreds of writes/sec could wear out the shared 20 KB partition in hours. Making the churny default RAM-only protects the flash without the user having to know; persistence is now an explicit opt-in (`;VP`). |

@@ -54,6 +54,10 @@ void processVarConfig(const String &args);
 //         false -> skip the next command.
 // On a malformed expression it returns false (fail-safe: skip) and prints why.
 bool evaluateIfCondition(const String &expr);
+// The same, and bad says the expression was malformed (no operator, no name, a misplaced AND/OR) rather than false -
+// so a ;R UNTIL can be refused when the repeat starts, not run to its maximum on a typo. A variable that does not
+// exist yet reads 0 and is not malformed.
+bool evaluateIfCondition(const String &expr, bool &bad);
 
 // True if a TRIMMED chain token is an IF token ("IF," any case). IF gating is
 // resolved at INVOKE time inside the two canonical chain splitters

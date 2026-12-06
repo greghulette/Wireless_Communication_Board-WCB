@@ -1,7 +1,7 @@
 """Stored sequences (;C recall, local and mesh-wide) and variables with IF gating."""
 import time
 
-from hil.runner import test
+from hil.runner import Skip, test
 from suites.common import config_guard, marker, usb_wcb, wire
 
 
@@ -77,3 +77,123 @@ def var_if(bench):
         assert any(x.startswith("[VAR] hilv = 7") for x in lines), f"got {lines}"
     finally:
         w.run("?VAR,CLEAR,hilv")
+
+
+# ============================================================ ;R: repeat a stored sequence (WCB_SeqRepeat.h)
+# Each pass of HILRP adds 1 to the volatile hilrc, so the count says how many passes ran. Volatile variables are not in
+# the config, and config_guard puts W1's sequences back.
+REP_KEY, REP_VAR = "HILRP", "hilrc"
+
+
+def _rep_setup(w, *extra):
+    """HILRP (and any extra (key, value) sequences) stored, hilrc at 0, no repeat running. Skips on firmware before ;R,
+    which answers it 'Invalid Serial Command'."""
+    if any("Invalid Serial Command" in x for x in w.run(";R,STOP")):
+        raise Skip("this firmware has no ;R (WCB_SeqRepeat, branch storage-8mb)")
+    for key, value in ((REP_KEY, f";V,{REP_VAR},INC"),) + extra:
+        out = w.run(f"?SEQ,SAVE,{key},{value}")
+        assert any(f"Stored: Key='{key}'" in x for x in out), f"setup: {key} not stored: {out}"
+    w.run(f";V,{REP_VAR},0")
+
+
+def _rep_count(w):
+    for x in w.run(f"?VAR,GET,{REP_VAR}"):
+        if x.startswith(f"[VAR] {REP_VAR} = "):
+            return int(x.split("=")[1])
+    return 0
+
+
+def _rep_cleanup(w, *keys):
+    w.run(";R,STOP")
+    for key in (REP_KEY,) + keys:
+        w.run(f"?SEQ,CLEAR,{key}")
+    w.run(f"?VAR,CLEAR,{REP_VAR}")
+
+
+@test("seq.repeat_runs", ";R<key>,<ms>,<max> runs the sequence at once and then every <ms>, <max> times: '[REPEAT] ... started', each pass a fresh ;C<key>,L run (hilrc counts them), then '[REPEAT] 'HILRP' ended after 5 pass(es): its most passes.' about 4 intervals after the start", needs=["wcb1"])
+def repeat_runs(bench):
+    """WCB_SeqRepeat.cpp seqRepeatService: the first pass at once, then one every <ms>, a late one not made up."""
+    w = usb_wcb(bench)
+    with config_guard(bench, 1):
+        try:
+            _rep_setup(w)
+            m = w.dev.mark()
+            w.send(f";R{REP_KEY},300,5")
+            w.dev.expect(rf"^\[REPEAT\] '{REP_KEY}' started: every 300 ms, at most 5 passes\.", timeout=3, since=m)
+            t0 = time.monotonic()
+            w.dev.expect(rf"^\[REPEAT\] '{REP_KEY}' ended after 5 pass\(es\): its most passes\.", timeout=6, since=m)
+            took = time.monotonic() - t0
+            bench.note(f"5 passes 300 ms apart ended {took:.2f} s after the start line")
+            assert _rep_count(w) == 5, f"hilrc is {_rep_count(w)}, not 5"
+            assert 0.9 <= took <= 2.5, f"5 passes 300 ms apart took {took:.2f} s, not about 1.2"
+        finally:
+            _rep_cleanup(w)
+
+
+@test("seq.repeat_until_stop", "UNTIL ends a repeat once it holds, checked before each pass ('ended after 3 pass(es): UNTIL hilrc>=3 holds.'); ;R<key>,STOP ends one mid-way; starting a running key restarts it ('restarted'); ;R lists what runs and 'No repeats running.' when nothing does", needs=["wcb1"])
+def repeat_until_stop(bench):
+    w = usb_wcb(bench)
+    with config_guard(bench, 1):
+        try:
+            _rep_setup(w)
+            m = w.dev.mark()
+            w.send(f";R{REP_KEY},200,50,UNTIL,{REP_VAR}>=3")
+            w.dev.expect(rf"^\[REPEAT\] '{REP_KEY}' ended after 3 pass\(es\): UNTIL {REP_VAR}>=3 holds\.", timeout=5,
+                         since=m)
+            assert _rep_count(w) == 3, f"UNTIL {REP_VAR}>=3 left hilrc at {_rep_count(w)}"
+            # A long repeat, listed, restarted, stopped.
+            w.run(f";V,{REP_VAR},0")
+            w.run(f";R{REP_KEY},2000,50")
+            listed = [x for x in w.run(";R") if x.startswith("[REPEAT] ")]
+            assert len(listed) == 1 and listed[0].startswith(f"[REPEAT] '{REP_KEY}': every 2000 ms,"), f"listed {listed}"
+            out = w.run(f";R{REP_KEY},2000,50")
+            assert any(f"[REPEAT] '{REP_KEY}' restarted: every 2000 ms" in x for x in out), f"restart printed {out}"
+            out = w.run(f";R{REP_KEY},STOP")
+            assert any(f"[REPEAT] '{REP_KEY}' ended after 1 pass(es): stopped." in x for x in out), f"stop printed {out}"
+            assert "[REPEAT] No repeats running." in [x.rstrip() for x in w.run(";R")]
+            assert _rep_count(w) == 2, f"two starts, one pass each, left hilrc at {_rep_count(w)}"
+        finally:
+            _rep_cleanup(w)
+
+
+@test("seq.repeat_refused", "A repeat the board cannot run is refused with one line and starts nothing: no such sequence, an interval under 100 ms, 0 passes, an UNTIL that is not a condition (after IF's own line), an UNTIL that already holds, a sequence repeating itself from its own body, a repeated sequence starting a repeat, and a fifth repeat while 4 run; ;R,STOP stops all 4", needs=["wcb1"])
+def repeat_refused(bench):
+    """WCB_SeqRepeat.cpp seqRepeatCommand's refusals, each checked by its line and by hilrc staying 0. The two lineage
+    rules stop repeats that re-arm each other: HILRS repeats itself from its own body; HILRQ, repeated, starts HILRP."""
+    w = usb_wcb(bench)
+    extra = (("HILRS", ";RHILRS,200,5"), ("HILRQ", f";R{REP_KEY},200,3"),
+             ("HILR1", ";S0r1"), ("HILR2", ";S0r2"), ("HILR3", ";S0r3"), ("HILR4", ";S0r4"))
+    problems = []
+    with config_guard(bench, 1):
+        try:
+            _rep_setup(w, *extra)
+
+            def refused(cmd, want, timeout=3):
+                m = w.dev.mark()
+                w.send(cmd)
+                try:
+                    w.dev.expect(want, timeout=timeout, since=m)
+                except AssertionError:
+                    problems.append(f"{cmd}: no line matching {want!r}: {[x.rstrip() for x in w.dev.since(m)][:4]}")
+
+            refused(";RHILNOPE,200,5", r"^No command stored under key: 'HILNOPE'")
+            refused(f";R{REP_KEY},50,5", r"^\[REPEAT\] The interval is 100 to 1800000 ms, not '50' - 'HILRP' not started\.")
+            refused(f";R{REP_KEY},200,0", r"^\[REPEAT\] The most passes is 1 to 10000, not '0' - 'HILRP' not started\.")
+            refused(f";R{REP_KEY},200,5,UNTIL,{REP_VAR}",
+                    rf"^\[REPEAT\] UNTIL {REP_VAR} is not a condition - 'HILRP' not started\.")
+            refused(f";R{REP_KEY},200,5,UNTIL,{REP_VAR}=0", rf"^\[REPEAT\] 'HILRP': UNTIL {REP_VAR}=0 already holds - no passes\.")
+            refused(";CHILRS,L", r"^\[REPEAT\] 'HILRS' cannot repeat itself from inside its own run - not started\.")
+            refused(";RHILRQ,1000,2",
+                    r"^\[REPEAT\] 'HILRQ' is repeating, and a repeated sequence cannot start a repeat - 'HILRP' not started\.")
+            w.run(";R,STOP")
+            if _rep_count(w) != 0:
+                problems.append(f"a refused repeat ran HILRP: hilrc is {_rep_count(w)}")
+            for k in ("HILR1", "HILR2", "HILR3", "HILR4"):
+                w.run(f";R{k},5000,50")
+            refused(f";R{REP_KEY},5000,50", r"^\[REPEAT\] 4 repeats are running already; stop one first")
+            out = [x for x in w.run(";R,STOP") if "stopped (;R,STOP)" in x]
+            if len(out) != 4:
+                problems.append(f";R,STOP stopped {len(out)} repeats, not 4: {out}")
+        finally:
+            _rep_cleanup(w, *(k for k, _ in extra))
+    assert not problems, "; ".join(problems)

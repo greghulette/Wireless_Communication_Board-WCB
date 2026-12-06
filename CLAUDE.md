@@ -11,7 +11,7 @@ changing before editing.**
 |---|---|
 | WDP — discovery, device announce, election | [docs/WDP_DESIGN.md](docs/WDP_DESIGN.md), [docs/WDP_DEVICE_ANNOUNCE.md](docs/WDP_DEVICE_ANNOUNCE.md) |
 | Stored variables | [docs/VARIABLES_DESIGN.md](docs/VARIABLES_DESIGN.md) |
-| Stored sequences — where they are stored (`WCB_SeqStore`), nested recall and the cycle guard, `?SEQ,NAMES`, `?MGMT,SEQ` and its pages (`WCB_SeqNamesWire.h`, packet types 28/29, shared byte-identical with `WCB_Client`) | [docs/SEQUENCE_INVENTORY.md](docs/SEQUENCE_INVENTORY.md) |
+| Stored sequences — where they are stored (`WCB_SeqStore`), nested recall and the cycle guard, repeats (`;R`, `WCB_SeqRepeat`), `?SEQ,NAMES`, `?MGMT,SEQ` and its pages (`WCB_SeqNamesWire.h`, packet types 28/29, shared byte-identical with `WCB_Client`) | [docs/SEQUENCE_INVENTORY.md](docs/SEQUENCE_INVENTORY.md) |
 | The Wizard's sequence builder — timeline ↔ `;T` chain, its warnings, routing, the vendored command library (`Wizard/cmdlib/`) | [docs/SEQUENCE_BUILDER.md](docs/SEQUENCE_BUILDER.md) |
 | OTA | [docs/WCB_OTA_TECHNICAL.md](docs/WCB_OTA_TECHNICAL.md) |
 | WiFi — `?WIFI`, hosting/joining an AP (branch `WIFI`) | [docs/WIFI_DESIGN.md](docs/WIFI_DESIGN.md) |
@@ -313,7 +313,7 @@ changing before editing.**
     scan, take the radio to other channels for ~1.5 s, reported by `chanSyncRadioAway()`. While that is true the
     receive path drops everything but channel-sync frames (a heartbeat heard there would mark a missing board online and
     cancel the search), and `loop()` holds the heartbeat, the WDP advert, ETM retries AND every command source - the
-    timed groups, the command queue, WebSocket lines, config-pull replies - so a command typed mid-search runs ~1.5 s
+    timed groups, `;R` repeats, the command queue, WebSocket lines, config-pull replies - so a command typed mid-search runs ~1.5 s
     late instead of sending on the visited channel (a relayed `?OTA,BEGIN` was lost that way). A new sender or command
     path in `loop()` must hold too, or it transmits to nobody. A scan wider than the mesh channel puts the radio back on the home
     channel itself when it ends (`csFullScanDone`), rather than trusting the driver to return an unassociated station

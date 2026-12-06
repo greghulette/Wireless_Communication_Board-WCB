@@ -641,7 +641,8 @@ to the timer splitter, which captures the lineage in `commandGroupsPath` and re-
 each group fires, so the lineage survives the delay.
 
 As a result, `A→A`, `A→B→A` and a `;t`-paced self-recall (`;S1x^;t200^;CSELF`) are refused,
-while the same sub-sequence can be called any number of times, at any depth. The key compare is
+while the same sub-sequence can be called any number of times, at any depth. To run a sequence
+again and again, repeat it (`;R`, §3e). The key compare is
 case-sensitive like the NVS lookup, and a hash collision can only over-refuse, never miss a cycle.
 Every endless expansion either repeats a key on some lineage or passes depth 8, so the
 guard also stops the queue refilling forever.
@@ -689,6 +690,62 @@ Constraints:
 HIL: `seq.cycle_guard` (refusals and the depth limit), `seq.cycle_guard_case`,
 `seq.cycle_guard_reuse` (reuse at every shape, plus a `;t`-paced self-recall), and
 `seq.reuse_queue_reserve` (the nested-expansion reserve).
+
+## 3e. Repeating a sequence: `;R`
+
+```
+;R<key>,<ms>,<max>[,UNTIL,<condition>]   start repeating <key>, or restart it
+;R<key>,STOP                             stop repeating <key>
+;R,STOP                                  stop every repeat
+;R                                       list the repeats running
+```
+
+`WCB_SeqRepeat.{h,cpp}`. A **pass** is a fresh top-level local run of `<key>`, the same as
+`;C<key>,L`: `seqRepeatService()` calls `recallSequenceTop()` from `loop()` outside any dispatch,
+so each pass starts a new lineage (§3c). That is the reason for the command. `IF` is decided when
+a chain is read ([VARIABLES_DESIGN.md](VARIABLES_DESIGN.md) §3), so only a fresh run sees the
+variables as they are now. Polling a device until it answers used to mean pasting the same calls
+twenty times with a `;t` between, because neither obvious loop works: a `;t`-paced self-recall is
+refused by the guard above, and riding the timer chain would replace the caller's chain or be
+replaced by it.
+
+- The first pass runs at once, then one every `<ms>` (100 ms to 30 minutes). `<max>` (1-10,000)
+  is required, so nothing repeats for ever: `[REPEAT] '<key>' ended after <n> pass(es): its most
+  passes.`
+- `UNTIL` takes `IF`'s syntax (`a=1`, `a>=3,AND,b=0`; `evaluateIfCondition`) and is checked before
+  every pass, the first included: once it holds the repeat ends, with `... UNTIL <cond> holds.` A
+  malformed condition is refused at the start (the `bool &bad` overload), not run to `<max>`.
+- A repeat runs on the board that got the command. Unlike `;C` it never fans out; `;W<n>,;R…`
+  starts one on board n.
+- Starting a key that is repeating restarts it, with the new interval and count. A second press of
+  "retract" restarts the poll.
+- At most 4 run at once (`SEQ_REPEAT_SLOTS`); a fifth is refused. A reboot ends them all: they
+  live in RAM only.
+
+**Refused, with one line, starting nothing:** a sequence the store does not have, an interval or
+count out of range, an `UNTIL` that is not a condition, an `UNTIL` that already holds (`no
+passes`), and two lineage rules that stop repeats from re-arming each other for ever:
+
+- a sequence cannot repeat itself from inside its own run: the key is on the dispatching
+  command's lineage;
+- a repeated sequence, or anything it calls, cannot start a repeat: the lineage's root is a
+  running repeat's key. `,STOP` is allowed from anywhere, a repeat's own sequence included.
+
+**While it runs.** Passes are held while channel sync has the radio away (CLAUDE.md rule 18:
+`loop()` skips `seqRepeatService()`), and while a restart is pending (`rebootPending`,
+`pwmRebootPending`, `restartImminent`), so the queue can go quiet (rule 11). A held or late pass is
+not made up: the next one is `<ms>` after it runs. A pass waits while the command queue has fewer
+than `SEQ_QUEUE_RESERVE` free slots. A pass that does not run ends the repeat and says so: the
+sequence was deleted, or its body cannot fit the queue (the top-level rule above). Each pass mounts
+the sequence store to read the body (about 12 ms, more for every `;C` the body makes), which is
+why the interval stops at 100 ms. A repeated sequence that holds `;t` starts a timed chain each
+pass, and that replaces whatever chain is running then; the start line says so. Pace a repeat
+with `<ms>`, not with delays inside it.
+
+The Wizard's sequence builder reads `;R` as a step in the Sequences lane, and flags what the
+board would refuse ([SEQUENCE_BUILDER.md](SEQUENCE_BUILDER.md) §2).
+
+HIL: `seq.repeat_runs`, `seq.repeat_until_stop`, `seq.repeat_refused` (s07).
 
 ---
 
@@ -820,9 +877,14 @@ Full worked example: `WCBClient/examples/SequenceInventory`.
 - Nested recall and the cycle guard (§3c): `Code/WCB/WCB.ino` — `recallStoredCommand()` (the
   guard), `enqueueCommand()` (stamps the lineage), `CommandQueueItem::seqDepth` +
   `commandItemBlock()`, the `commandQueue` drain in `loop()` (restores `seqCurPath`),
-  `seqOnLoopTask()`; `Code/WCB/WCB_Storage.cpp` — `recallCommandSlot()` (push, queue reserve),
-  `seqKeyHash()`; `Code/WCB/WCB_Storage.h` — `SeqPath`, `SEQ_MAX_NESTING`,
-  `SEQ_QUEUE_RESERVE`; `Code/WCB/command_timer.cpp` — `commandGroupsPath`.
+  `seqOnLoopTask()`; `Code/WCB/WCB_Storage.cpp` — `recallSequenceTop()` (push, queue reserve;
+  `recallCommandSlot()` is the same, returning nothing), `seqKeyHash()`; `Code/WCB/WCB_Storage.h` —
+  `SeqPath`, `SEQ_MAX_NESTING`, `SEQ_QUEUE_RESERVE`; `Code/WCB/command_timer.cpp` —
+  `commandGroupsPath`.
+- Repeats (§3e): `Code/WCB/WCB_SeqRepeat.{h,cpp}` — `seqRepeatCommand()` (the `;R` verb, its
+  refusals and the lineage rules), `seqRepeatService()` (in `loop()` after `processCommandGroups`,
+  skipped while the radio is away); `Code/WCB/WCB_Variables.cpp` — `evaluateIfCondition(expr, bad)`;
+  `Wizard/seq-builder.js` — `sbRepeatOf()`, its checks in `sbAnalyze()`.
 
 ---
 
@@ -830,6 +892,7 @@ Full worked example: `WCBClient/examples/SequenceInventory`.
 
 | Date | Change | Commit |
 |---|---|---|
+| 2026-12-06 | New §3e: `;R<key>,<ms>,<max>[,UNTIL,<cond>]` repeats a stored sequence, each pass a fresh top-level run so its IFs see current variables (Travis's poll-until-done, pasted 20 times). 4 slots, served from `loop()`, held while the radio is away or a restart pending; a repeated sequence starts no repeat, and none repeats itself. `recallCommandSlot`'s body is now `recallSequenceTop`, which says whether it queued the body. Branch `storage-8mb`, not bench-run. | (branch `storage-8mb`) |
 | 2026-12-06 | §3d: two stores. A board the Wizard flashes with the 8 MB table (`Code/bin/partitions_8MB.csv`, written only on a chip measured at 8 MB or more, with a bootloader declaring it) keeps its sequences on `wcbfs`, 4 MB at 0x400000: 122,880 bytes and at most 1,000 sequences, both caps set by the config pull's 64 parts. Every other board keeps the 32 KB store on `spiffs`. The first boot on `wcbfs` moves the small store in; a small-store file found beside it later is newer and merged in. `?NVS` and the boot line name the store and its caps, and `?VERSION` adds a `Sequence store:` line the Wizard's pager reads. Branch `storage-8mb`, not bench-run. | (branch `storage-8mb`) |
 | 2026-10-23 | §3a: a value longer than one reply comes in parts (`SEQVAL_PART_REQ` 31, `SEQVAL_PART` 34, `WCB_ResultWire.h`, shared with `WCB_Client` 1.20.0; [MGMT_RELAY.md](MGMT_RELAY.md) §10), joined by the requester and delivered once; `TOOBIG` only to a requester that cannot take parts. The SEQVAL dedup is on (requester, key, part), an old request counting as part 0. HIL `inv.seqget_parts`, `inv.push_long_sequence`; `inv.seqget_largest` expects the value whole past one reply. | — |
 | 2026-10-23 | §3: an old one-reply request for a list too long for one reply gets the `[ERROR] Result too large to relay` text again instead of no answer (Greg: keep the error). | — |

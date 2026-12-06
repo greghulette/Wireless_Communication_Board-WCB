@@ -484,6 +484,12 @@ bool ifGateConsumeToken(const String &trimmedTok, bool &ifSkipping) {
 
 // Full expression: "<cond>[,AND|OR,<cond> ...]"  (left-to-right, no precedence).
 bool evaluateIfCondition(const String &expr) {
+  bool bad = false;
+  return evaluateIfCondition(expr, bad);
+}
+
+bool evaluateIfCondition(const String &expr, bool &bad) {
+  bad = true;                         // every early return below is a malformed expression; cleared at the end
   String e = expr; e.trim();
   if (!e.length()) { Serial.println("[VAR] IF: empty condition"); return false; }
 
@@ -504,9 +510,9 @@ bool evaluateIfCondition(const String &expr) {
       }
       pendingOp = tokU;
     } else if (tok.length()) {
-      bool bad = false;
-      bool c = evalOneCondition(tok, bad);
-      if (bad) return false;   // malformed term: fail the expression, do not fold it in as false
+      bool termBad = false;
+      bool c = evalOneCondition(tok, termBad);
+      if (termBad) return false;   // malformed term: fail the expression, do not fold it in as false
       if (!haveFirst) { result = c; haveFirst = true; }
       else if (pendingOp == "AND") { result = result && c; pendingOp = ""; }
       else if (pendingOp == "OR")  { result = result || c; pendingOp = ""; }
@@ -521,6 +527,7 @@ bool evaluateIfCondition(const String &expr) {
 
   if (pendingOp.length()) { Serial.printf("[VAR] IF: trailing %s\n", pendingOp.c_str()); return false; }
   if (!haveFirst)         { Serial.println("[VAR] IF: no condition"); return false; }
+  bad = false;
   return result;
 }
 

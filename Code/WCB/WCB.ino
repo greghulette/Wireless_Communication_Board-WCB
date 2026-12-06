@@ -26,7 +26,7 @@ ____    __    ____  __  .______       _______  __       _______      _______.   
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 ///*****                                                                                                         *****////
 ///*****                                          Created by Greg Hulette.                                      *****////
-///*****                                          Version 7.1.2_061437RDEC2026                                  *****////
+///*****                                          Version 7.1.2_061613RDEC2026                                  *****////
 ///*****                                                                                                        *****////
 ///*****                                 So exactly what does this all do.....?                                 *****////
 ///*****                       - Receives commands via Serial or ESP-NOW                                        *****////
@@ -86,6 +86,7 @@ ____    __    ____  __  .______       _______  __       _______      _______.   
 #include <HardwareSerial.h>
 #include "WCB_Storage.h"
 #include "WCB_SeqStore.h"   // stored sequences: their own store, not NVS
+#include "WCB_SeqRepeat.h"  // ;R: repeat a stored sequence (slots served from loop())
 #include <WcbCmd.h>          // shared ;M/;A/;L/;H/;D → native-byte translators (WCBCMD_VERSION); the SAME lib NaviCore compiles
 #include "WCB_Maestro.h"
 #include "WCB_MP3.h"
@@ -203,7 +204,7 @@ bool debugPWMEnabled = false;
 bool debugPWMPassthrough = false;  // Debug flag for PWM passthrough operations
 // WCB Board HW and SW version Variables
 int wcb_hw_version = 0;  // Default = 0, Version 1.0 = 1 Version 2.1 = 21, Version 2.3 = 23, Version 2.4 = 24, Version 3.1 = 31, Version 3.2 = 32
-String SoftwareVersion = "7.1.2_061437RDEC2026";
+String SoftwareVersion = "7.1.2_061613RDEC2026";
 
 // ESP-NOW Statistics
 unsigned long espnowSendAttempts = 0;
@@ -9526,6 +9527,8 @@ void processCommandCharcter(const String &message, int sourceID) {
       processWLEDRuntimeCommand(message);   // ;L,ON|OFF|BRI|PS|COL|FX|PAL|JSON → WLED
     } else if (message.startsWith("v") || message.startsWith("V")) {
       processSetVariable(message);   // ;V,<name>,<value|TOGGLE|INC[,n]|DEC[,n]|true|false>
+    } else if (message.startsWith("r") || message.startsWith("R")) {
+      seqRepeatCommand(message, sourceID);   // ;R<key>,<ms>,<max>[,UNTIL,<cond>] / ,STOP - WCB_SeqRepeat.h
     } else {
         Serial.println("Invalid Serial Command");
     }
@@ -11557,6 +11560,7 @@ void loop() {
   // out on the visited channel and was never answered (HIL ota.relay_navicore_brick_guard, run 20261021-212944).
   const bool radioAway = chanSyncRadioAway();
   if (!radioAway) LOOP_STEP(processCommandGroups());
+  if (!radioAway) LOOP_STEP(seqRepeatService());   // ;R passes due: each a fresh top-level run (WCB_SeqRepeat.h)
   if (!radioAway) LOOP_STEP(processETMHeartbeats());
   if (!radioAway) LOOP_STEP(wdpTick());   // WDP: broadcast our advert on schedule + age the neighbor table
   LOOP_STEP(wdpDaTick());             // WDP-DA: age out serial-attached devices that stopped announcing

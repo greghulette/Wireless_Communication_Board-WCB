@@ -21,6 +21,9 @@ const SB_DELAY_CAP_MS    = 1800000;
 // 3,999 (app.js boardTakesLongSave).
 const SB_VALUE_MAX       = 3999;
 const SB_VALUE_HEAP_WARN = 2400;
+// ;R<key>,<ms>,<max>[,UNTIL,<cond>] (Code/WCB/WCB_SeqRepeat.h): the interval 100 ms to 30 minutes, 1-10,000 passes.
+const SB_REPEAT_MIN_MS     = 100;
+const SB_REPEAT_MAX_PASSES = 10000;
 
 function sbChars(c) {
   return { delim: (c && c.delim) || '^', cmd: (c && c.cmd) || ';', func: (c && c.func) || '?' };
@@ -214,6 +217,28 @@ function sbRecallKey(cmd, ch) {
   return key || null;
 }
 
+// A repeat this board runs itself (;R, Code/WCB/WCB_SeqRepeat.h), or null for any other command (a routed one too):
+// { key, ms, max, until } to start one, with bad set when the text is ;R but no form the board takes; { key, stop: true }
+// for ;R<key>,STOP (key '' for ;R,STOP, every repeat); { list: true } for a bare ;R.
+function sbRepeatOf(cmd, chars) {
+  const ch = sbChars(chars);
+  const { route, body } = sbSplitRoute(cmd, ch);
+  if (route.wcb || route.port != null || route.alias || body[0] !== ch.cmd || !/^r/i.test(body.slice(1))) return null;
+  const rest = body.slice(2).trim();
+  if (!rest) return { key: '', list: true };
+  const parts = rest.split(',').map(s => s.trim());
+  const key = parts[0];
+  if (parts.length === 2 && /^stop$/i.test(parts[1])) return { key, stop: true };
+  const ms = parts[1] || '', max = parts[2] || '';
+  let until = null;
+  let bad = !key || !/^\d+$/.test(ms) || !/^\d+$/.test(max);
+  if (parts.length > 3) {
+    until = parts.slice(4).join(',').trim();
+    if (!/^until$/i.test(parts[3]) || !until) bad = true;
+  }
+  return { key, ms: Number(ms), max: Number(max), until, bad };
+}
+
 // Does a stored value run on the timer engine? A delimited timer token, and no value verb (chainHasTimerToken).
 function sbHasTimer(value, chars) {
   const ch = sbChars(chars);
@@ -245,6 +270,33 @@ function sbAnalyze(model, ctx) {
         : { level: 'warn', ids: [e.id], text: `${trunc(cmd)} stores something from inside a sequence; check that is what you mean.` });
     }
     if (e.conds && e.conds.some(c => !String(c).trim())) out.push({ level: 'error', ids: [e.id], text: `The step at ${at} has an empty IF condition.` });
+    // A repeat (;R): the board refuses one it cannot take, one of the sequence itself, and one of a sequence it does
+    // not have, when it starts (WCB_SeqRepeat.cpp seqRepeatCommand).
+    const rp = sbRepeatOf(cmd, ch);
+    if (rp) {
+      if (rp.stop || rp.list) continue;
+      if (rp.bad) {
+        out.push({ level: 'error', ids: [e.id], text: `${trunc(cmd)} (${at}) is not a repeat the board takes: ;R<sequence>,<ms>,<most runs>[,UNTIL,<condition>].` });
+        continue;
+      }
+      if (rp.ms < SB_REPEAT_MIN_MS || rp.ms > SB_DELAY_CAP_MS) {
+        out.push({ level: 'error', ids: [e.id], text: `The repeat at ${at} runs every ${rp.ms} ms; the board takes ${SB_REPEAT_MIN_MS} ms to 30 minutes.` });
+      }
+      if (rp.max < 1 || rp.max > SB_REPEAT_MAX_PASSES) {
+        out.push({ level: 'error', ids: [e.id], text: `The repeat at ${at} runs at most ${rp.max} times; the board takes 1 to ${SB_REPEAT_MAX_PASSES.toLocaleString('en-US')}.` });
+      }
+      if (ctx.key && rp.key === ctx.key) {
+        out.push({ level: 'error', ids: [e.id], text: `The step at ${at} repeats this sequence itself; the board refuses a repeat started from inside its own sequence.` });
+        continue;
+      }
+      const v = ctx.seqValue ? ctx.seqValue(rp.key) : null;
+      if (v == null) {
+        out.push({ level: 'warn', ids: [e.id], text: `No sequence "${rp.key}" on this board. The board refuses to start a repeat of a sequence it does not have.` });
+      } else if (sbHasTimer(v, ch)) {
+        out.push({ level: 'warn', ids: [e.id], text: `"${rp.key}" has delays of its own. The board runs one timed sequence at a time, so each run of the repeat replaces the one running then${evs.some(x => x.t > e.t) ? ' - from ' + at + ' that is this one, and its steps after that never run' : ''}.` });
+      }
+      continue;
+    }
     const rk = sbRecallKey(cmd, ch);
     if (!rk) continue;
     if (ctx.key && rk === ctx.key) {
@@ -499,7 +551,7 @@ function sbLaneOf(cmd, ctx, dev) {
       const id = (/^\d+/.exec(body.slice(2)) || [''])[0];
       return lane('L' + id, id ? 'WLED ' + id : "This board's WLED", 'light', 30, 'wcb-wled');
     }
-    if (v === 'C' || /^seq/i.test(body.slice(1))) return lane('C', 'Sequences', 'seq', 5, 'wcb-sequences');
+    if (v === 'C' || v === 'R' || /^seq/i.test(body.slice(1))) return lane('C', 'Sequences', 'seq', 5, 'wcb-sequences');
     if (v === 'V') return lane('V', 'Variables', 'var', 40, 'wcb-actions');
     if (v === 'P') return lane('P' + (body[2] || ''), 'PWM · S' + (body[2] || '?'), 'pwm', 45, 'wcb-actions');
     return lane('X', 'Other commands', 'other', 95);
@@ -509,8 +561,8 @@ function sbLaneOf(cmd, ctx, dev) {
 }
 
 const SB_CORE = {
-  SB_DELAY_CAP_MS, SB_VALUE_MAX, SB_VALUE_HEAP_WARN,
-  sbParse, sbCompile, sbAnalyze, sbTimerToken, sbSplitRoute, sbJoinRoute, sbRecallKey, sbHasTimer, sbFmt,
+  SB_DELAY_CAP_MS, SB_VALUE_MAX, SB_VALUE_HEAP_WARN, SB_REPEAT_MIN_MS, SB_REPEAT_MAX_PASSES,
+  sbParse, sbCompile, sbAnalyze, sbTimerToken, sbSplitRoute, sbJoinRoute, sbRecallKey, sbRepeatOf, sbHasTimer, sbFmt,
   sbNewLibrary, sbMergeLibrary, sbNormalizeLibrary, sbDecodeCmd, sbDecodeBody, sbEncode, sbModeOf, sbLaneOf,
   sbToCanon, sbFromCanon, SB_HIDDEN_CMDS,
 };
