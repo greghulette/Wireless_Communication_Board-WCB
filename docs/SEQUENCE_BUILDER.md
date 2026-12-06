@@ -10,7 +10,7 @@ shows a timing strip: when each of its commands fires, coloured by device.
 | `Wizard/seq-builder.js` | The builder: a pure core (parse, compile, analyze, routes, library decode) that also loads under Node, and the UI |
 | `Wizard/seq-builder.css` | Its styles, built on the Wizard's theme tokens |
 | `Wizard/cmdlib/droidnet/` | The DroidNet command library: a copy of NaviCore's vendored snapshot (see its `NOTICE.md`) |
-| `Wizard/cmdlib/wcb/` | WCB boards the snapshot lacks: Maestro at the firmware's ranges, DFPlayer, variables, PWM, serial text |
+| `Wizard/cmdlib/wcb/` | WCB boards the snapshot lacks: Maestro at the firmware's ranges, DFPlayer, variables, PWM, serial text, repeats (`;R`) |
 | `Wizard/app.js` | Three hooks: the TIMELINE button and timing strip in `appendSequenceRow`, the strip's refresh in `updateSeqValCount` |
 | `Wizard/index.html` | The stylesheet, the script (after `app.js`), and the **+ Timeline** button in the Stored Sequences header |
 
@@ -127,7 +127,8 @@ of NaviCore's `config_tool/cmdlib/`, so the WCB Wizard, NaviCore's config tool a
 present the same library:
 
 - `droidnet/`: the vendored DroidNet snapshot, NaviCore's local modifications included.
-- `wcb/`: the WCB's own boards. Maestro at the firmware's ranges, DFPlayer, variables, PWM and serial text, plus
+- `wcb/`: the WCB's own boards. Maestro at the firmware's ranges, DFPlayer, variables, PWM, serial text and repeats
+  (`;R`: *Repeat a sequence*, *…until a condition holds*, and the two stops, in *WCB · Actions* under *Repeat*), plus
   DroidNet's trigger for a Maestro sequence it holds by name, `@A<name>`, which DroidNet reads on the WCB's Serial 0
   (USB). That trigger is a device string, so it is written `;S0@A<name>`, or `;W<n>,;S0@A<name>` for DroidNet on
   another board. It is recognised in either case (`@a…` too).
@@ -260,6 +261,7 @@ Newest first. One row per change that altered what this document describes.
 
 | Date | Commit | Change | Why |
 |---|---|---|---|
+| 2026-12-06 | branch `storage-8mb` | §4: `cmdlib/wcb` (NaviCore's, copied byte for byte) offers the repeats in *WCB · Actions → Repeat*: *Repeat a sequence*, *…until a condition holds* (a stored-sequence picker, the interval and count as ranged fields, the condition as text), and the two stops. The STOP forms come before the start forms, and the UNTIL form before the plain one, so a first-match decoder names them right. | Greg: build `;R` into the builder's picker, not only **+ Custom**. Its home is NaviCore's library, so NaviCore's action editor gets it too. |
 | 2026-12-06 | branch `storage-8mb` | §2, §5: a repeat (`;R`) is a step in the Sequences lane (`sbLaneOf`), read by `sbRepeatOf`; `sbAnalyze` flags what the board refuses when it starts one, a repeat of a missing sequence, and one of a timed sequence. The command library is unchanged: it is NaviCore's, byte for byte. | The firmware's new `;R` (docs/SEQUENCE_INVENTORY.md §3e). Without this it drew in "Other commands" with no checks. |
 | 2026-11-05 | (this commit) | Zoom out goes until the view spans 30 minutes or the whole sequence, whichever is longer (`sbPpsMin`), in place of a fixed 10 px/s; ruler steps to 12 h, `h:mm:ss` labels | Greg: zoom out "looks like its capped at 3:30 ... the timer can support much longer" |
 | 2026-10-25 | `88e0531` | §5 and §7: NaviCore's action timeline (button taps, switch positions) uses this palette and these home slots, held equal by a unit test | Greg: "i kind of like that [the timeline] and want to implement it on the navicore as well" |

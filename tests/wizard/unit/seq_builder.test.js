@@ -229,6 +229,13 @@ test('analyze: a repeat the board would refuse is an error, one of a missing seq
   assert.ok(/is not a repeat the board takes/.test(errors(';Rflat,400')[0]));
   assert.ok(/100 ms to 30 minutes/.test(errors(';Rflat,99,20')[0]));
   assert.ok(/1 to 10,000/.test(errors(';Rflat,400,0')[0]));
+  // The library names every form (cmdlib/wcb wcb-actions, kept in NaviCore): its composer's fields fill these back.
+  assert.deepStrictEqual(decode(';Rpoll,400,20'), { board: 'wcb-actions', cmd: 'wcb.seqRepeat',
+    values: { key: 'poll', ms: '400', max: '20' }, route: { wcb: 0, port: null, alias: false } });
+  assert.deepStrictEqual(decode(';Rpoll,400,20,UNTIL,a=1,AND,b>2').values, { key: 'poll', ms: '400', max: '20', until: 'a=1,AND,b>2' });
+  assert.strictEqual(decode(';Rpoll,400,20,UNTIL,a=1').cmd, 'wcb.seqRepeatUntil');
+  assert.strictEqual(decode(';Rpoll,STOP').cmd, 'wcb.seqRepeatStop');
+  assert.strictEqual(decode(';R,STOP').cmd, 'wcb.seqRepeatStopAll');
   assert.ok(/repeats this sequence itself/.test(errors(';Rmain,400,20')[0]));
   assert.ok(run([ev(0, ';Rnope,400,20', { id: 1 })]).some(w => w.level === 'warn' && /No sequence "nope"/.test(w.text)));
   const timed = run([ev(0, ';Rsub,400,20', { id: 1 }), ev(100, ';M13', { id: 2 })]).find(w => /delays of its own/.test(w.text));

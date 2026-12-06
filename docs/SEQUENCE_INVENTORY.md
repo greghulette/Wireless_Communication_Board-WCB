@@ -743,7 +743,9 @@ pass, and that replaces whatever chain is running then; the start line says so. 
 with `<ms>`, not with delays inside it.
 
 The Wizard's sequence builder reads `;R` as a step in the Sequences lane, and flags what the
-board would refuse ([SEQUENCE_BUILDER.md](SEQUENCE_BUILDER.md) §2).
+board would refuse ([SEQUENCE_BUILDER.md](SEQUENCE_BUILDER.md) §2). The command library offers
+it with fields: *WCB · Actions → Repeat* (`cmdlib/wcb`, kept in NaviCore), so NaviCore's action
+editor writes it too.
 
 HIL: `seq.repeat_runs`, `seq.repeat_until_stop`, `seq.repeat_refused` (s07).
 
