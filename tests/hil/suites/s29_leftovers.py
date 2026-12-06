@@ -919,7 +919,9 @@ def _banner_problems(banner, toks, version, live):
                     None)
     if seq_line is None:
         p.append("no '[SEQ] N stored sequence(s) in the sequence store' line")
-    elif seq_line != f"[SEQ] {len(seqs)} stored sequence(s) in the sequence store ({size} of 32768 bytes)":
+    elif seq_line not in (f"[SEQ] {len(seqs)} stored sequence(s) in the sequence store ({size} of 32768 bytes)",
+                          f"[SEQ] {len(seqs)} stored sequence(s) in the sequence store ({size} of 122880 bytes, at most "
+                          f"1000 sequences, on wcbfs)"):   # the small store, or the large one (the 8 MB table)
         p.append(f"{seq_line!r}: the chain holds {len(seqs)} sequence(s) making a {size}-byte file")
     if not any(t.upper().startswith("?MAP,SERIAL,") for t in toks):
         exact.append("  No serial mappings configured")

@@ -26,7 +26,7 @@ ____    __    ____  __  .______       _______  __       _______      _______.   
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 ///*****                                                                                                         *****////
 ///*****                                          Created by Greg Hulette.                                      *****////
-///*****                                          Version 7.1.2_281458ROCT2026                                  *****////
+///*****                                          Version 7.1.2_061437RDEC2026                                  *****////
 ///*****                                                                                                        *****////
 ///*****                                 So exactly what does this all do.....?                                 *****////
 ///*****                       - Receives commands via Serial or ESP-NOW                                        *****////
@@ -203,7 +203,7 @@ bool debugPWMEnabled = false;
 bool debugPWMPassthrough = false;  // Debug flag for PWM passthrough operations
 // WCB Board HW and SW version Variables
 int wcb_hw_version = 0;  // Default = 0, Version 1.0 = 1 Version 2.1 = 21, Version 2.3 = 23, Version 2.4 = 24, Version 3.1 = 31, Version 3.2 = 32
-String SoftwareVersion = "7.1.2_281458ROCT2026";
+String SoftwareVersion = "7.1.2_061437RDEC2026";
 
 // ESP-NOW Statistics
 unsigned long espnowSendAttempts = 0;
@@ -8721,6 +8721,9 @@ void processLocalCommand(const String &message) {
         printBackupConfig();
     } else if (message.equalsIgnoreCase("version")) {
         Serial.printf("Software Version: %s\n", SoftwareVersion.c_str());
+        // Which sequence store this board runs and its caps: the Wizard's pager reads it (Wizard/app.js
+        // fetchBoardVersion). Every reader of ?version matches "Software Version:" and waits for the end line.
+        seqStoreVersionLine();
         Serial.println("End of Version");
     } else if (message.length() == 2 && (message.charAt(0) == 'd' || message.charAt(0) == 'D')) {
         updateCommandDelimiter(message);

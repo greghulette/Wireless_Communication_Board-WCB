@@ -101,9 +101,10 @@ def pull(bench):
         run_wizard_test(bench, "wizard.pull", args={"tokens": before[1]})
 
 
-@test("wizard.seq_bytes_match_board", "The sequence pager's '· N of 32,768 bytes' for W1, worked out in the page from the "
-      "sequences it pulled, is the figure W1 reports for its own sequence store (?NVS 'Sequences: n in the sequence store, "
-      "N of 32768 bytes'), with the same number of sequences", needs=["wcb1"])
+@test("wizard.seq_bytes_match_board", "The sequence pager's '· N of 32,768 bytes' (122,880 on the 8 MB table) for W1, "
+      "worked out in the page from the sequences it pulled, is the figure W1 reports for its own sequence store (?NVS "
+      "'Sequences: n in the sequence store, N of 32768 bytes'), with the same number of sequences and the same cap - "
+      "which the page learns from W1's ?VERSION", needs=["wcb1"])
 def seq_bytes_match_board(bench):
     """Wizard/app.js seqStoreBytes (each sequence: its name, its commands and 2 bytes - the store's 'key,value' line)
     against Code/WCB/WCB_SeqStore.cpp seqStoreReport's file size: the page's formula and anything the firmware does to a
@@ -352,6 +353,7 @@ _FAKE_MORE = (
     ("editors_fake_relay_seq_checked", "A sequence saved on W2 through W1 is checked with ?MGMT,SEQGET: a lost session is sent again and checked; lost every time, three tries end in an error and the baseline keeps what W2 has; through a WcbMgmt relay it is sent once and said so"),
     ("editors_fake_live_controls", "The WLED controls send ;L<id>,<verb> directly or through the relay; the HCR status modal renders the firmware's line, polls every 3 s only while open, and says when HCR is not configured"),
     ("flasher_fake_helpers", "The flasher's decisions: the detected chip wins, S2 and an unknown chip with no HW refused, the S3 bootloader by flash size (none when unknown), a changed partition table makes an update full, the branch from /dev/ or a valid override"),
+    ("flasher_fake_8mb_table", "The 8 MB partition table (the large sequence store) only on a chip measured at 8 MB or more, with a bootloader declaring it (classic _boot_8MB, S3 size-matched); 4 MB keeps min_spiffs; an Update FW moves a min_spiffs board once; an unknown size keeps whichever table the board has"),
 )
 for _key, _title in _FAKE_MORE:
     def _fake_more(bench, _id=f"wizard.{_key}"):
@@ -539,8 +541,11 @@ _SEQ_PAGER = (
     ("seq_pager_many_pages", "Past 7 pages the bar shows the first, the last and the current page with its neighbours, gaps as an ellipsis"),
     ("seq_pager_filter", "The filter matches a name or the commands, not case-sensitive, pages what matches, says when nothing does, and a push still carries every sequence"),
     ("seq_pager_add_remove", "+ Add clears the filter and turns to the last page with the new row focused; removing the only rows of the last page goes back a page"),
-    ("seq_pager_bytes", "Beside the count, the bytes the sequences take of the 32,768 the store holds (WIFI firmware only), "
-     "following an edit before the push, amber from 90 % and red past the cap"),
+    ("seq_pager_bytes", "Beside the count, the bytes the sequences take of the 32,768 the store holds (WIFI firmware only; "
+     "122,880 on a board that says so in ?VERSION), following an edit before the push, amber from 90 % and red past the cap"),
+    ("seq_pager_bytes_large", "The cap is the store the board says it runs (?VERSION, its boot line, ?NVS): 122,880 bytes and "
+     "1,000 sequences on the large store; unsaid on firmware that may have either, amber past 32,768 and red only past "
+     "122,880; the relay paces a ?SEQ,SAVE at 1 s for the large or an unknown store, 250 ms for the small"),
 )
 for _key, _title in _SEQ_PAGER:
     def _seq_pager(bench, _id=f"wizard.{_key}"):

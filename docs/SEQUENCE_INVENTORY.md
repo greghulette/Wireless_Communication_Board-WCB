@@ -471,24 +471,68 @@ answers "did *my* inventory change", not "do two boards match".
 ## 3d. Where sequences are stored
 
 **In a file of their own, not NVS** (`WCB_SeqStore.{h,cpp}`). The sequences are the lines of
-`/seqs` - `<key>,<value>`, one per line, in save order - in a LittleFS on the 128 KB `spiffs`
-data partition that the min_spiffs table carries and nothing else on a WCB uses. NVS keeps
-one entry for them, the `stored_cmds/seq_mig_done` marker.
+`/seqs` - `<key>,<value>`, one per line, in save order - in a LittleFS on a data partition
+nothing else on a WCB uses. NVS keeps one entry for them, the `stored_cmds/seq_mig_done`
+marker.
 
-| Limit | Value | Why |
-|---|---|---|
-| Key | 1-15 characters, no comma | The NVS key limit, kept so a sequence can move between the two stores |
-| Value | 1-3,999 characters, no line break | What NVS held (4,000 with the NUL); the file is one sequence per line |
-| Store | 32,768 bytes of lines (`SEQ_FILE_MAX`) | A config pull carries at most 16 parts of 2,880 bytes (46 KB, `WCB_ConfigParts.h`), every sequence riding it as a `?SEQ,SAVE` token beside the other settings: at 32 KB a full store still pulls. It is also under half the partition, which a replace needs (below) |
+**Two partitions, one store.** Which one a board uses depends on the partition table it was
+flashed with:
+
+- **The small store**, on min_spiffs's 128 KB `spiffs` partition at 0x3D0000. Every build
+  compiles with min_spiffs (`Code/bin/build.sh`), so this is what an OTA, the Arduino IDE, an
+  older Wizard or Intellex leaves a board with.
+- **The large store**, on `wcbfs`, a 4 MB LittleFS at 0x400000 that only the 8 MB table has
+  (`Code/bin/partitions_8MB.csv`: min_spiffs's six rows byte for byte, then `wcbfs`). Only the
+  Wizard's flasher writes that table, and only on a chip it has measured at 8 MB or more
+  (`Wizard/flasher.js` Step 3a-2). Every revision in `PCB/` has 8 MB: V2.4's
+  ESP32-PICO-MINI-02-N8R2, V3.1/V3.2's ESP32-S3 N8R2.
+
+A boot uses `wcbfs` when the table has it and the bootloader declares the flash it sits in. The
+app reads only as much flash as its bootloader's header declares: the core is built without
+`CONFIG_SPI_FLASH_SIZE_OVERRIDE`, so `esp_flash_get_size` is the header's size, not the chip's.
+So the 8 MB table always goes with a bootloader declaring 8 MB or more: the classic ESP32's
+`_ESP32_boot_8MB.bin`, made by `Code/bin/make_8mb_artifacts.py`, or the S3's size-matched
+custom one. Without one, the board prints `[SEQ] The partition table has "wcbfs" at 0x400000,
+past the <n> MB of flash this board's bootloader declares: ...` and keeps the small store. A
+`wcbfs` that will not open falls back to the small store for that boot, and says why.
+
+| Limit | Small store (`spiffs`) | Large store (`wcbfs`) | Why |
+|---|---|---|---|
+| Key | 1-15 characters, no comma | same | The NVS key limit, kept so a sequence can move between the stores |
+| Value | 1-3,999 characters, no line break | same | What NVS held (4,000 with the NUL); the file is one sequence per line |
+| Bytes | 32,768 (`SEQ_FILE_MAX`) | 122,880 (`SEQ_FILE_MAX_LARGE`) | Small: under half the partition, which a replace needs (below). Large: the config pull (below) |
+| Sequences | no cap | 1,000 (`SEQ_COUNT_MAX_LARGE`) | The config pull (below) |
+
+**The config pull sets the large store's caps.** A pull carries the whole config in at most 64
+parts of 2,880 characters (184,320, `WCB_ConfigParts.h`; [MGMT_RELAY.md](MGMT_RELAY.md) §10). A
+store of B bytes and N sequences rides it as B + 10·N characters (each `^?SEQ,SAVE,` token is its
+line + 10), beside variables (3,700) and every other setting (under 40,000). A byte cap alone
+could not bound that: the shortest lines are 5 bytes, 15 characters each in the pull. Capped on
+both, a full large store pulls in 122,880 + 10,000 + 43,700 = 176,580 characters, with 7,740 to
+spare. That is about four times the small store, some 580 sequences of 200 characters. The small
+store's 32 KB of the shortest sequences (6,572) is 142,188 with everything else. A large store
+moved in over 1,000 sequences (only the shortest fit that many into 32 KB) refuses every save that
+would grow it until removals bring it under, so the pull's bound holds there too. Raise either
+cap, or `CFGP_MAX_PARTS`, and re-derive this.
 
 `?NVS` ends with one line on it: `Sequences: <n> in the sequence store, <bytes> of 32768 bytes
-(partition spiffs: <used> of <total> bytes used)`.
+(partition spiffs: <used> of <total> bytes used)`, or on the large store `... of 122880 bytes, at
+most 1000 sequences (partition wcbfs: ...)`. `?VERSION` adds `Sequence store: 32768 bytes
+(partition spiffs)` / `Sequence store: 122880 bytes, 1000 sequences (partition wcbfs)` / `Sequence
+store: the settings store this boot` before its end line. That is how the Wizard's pager learns
+which store a USB board has (`Wizard/app.js` `_parseSeqStoreLine`); a board behind a relay never
+says.
 
 **Writes.** A new key appends one line. LittleFS commits a write only when the file is
 closed, and not at all once a write to it failed, so a reset mid-append leaves the file as it
 was. Replacing or removing a sequence writes the whole file to `/seqs.tmp` and renames it over
 `/seqs`: a reset leaves the old store or the new one, never half of each. That copy needs room
-for a second file, so a full store can still remove a sequence. A re-save of the value already
+for a second file, so a full store can still remove a sequence. The copy is also why a replace
+costs time in proportion to the store. On a full large store it writes up to 120 KB, four times
+the small store's, and the loop task is busy for all of it. The Wizard's relay push waits four
+times as long per `?SEQ,SAVE` for a board on the large store, or one that has not said which it
+has (`_relaySeqSaveMs`). That figure is extrapolated, not measured. An append (a new key) costs the
+same on either store. A re-save of the value already
 stored writes nothing, so a re-pushed config costs reads only. A replace keeps the key's place;
 a clear and re-save moves it last - the same order rules the NVS key list had, so the hash is
 byte-identical across the move from NVS.
@@ -515,11 +559,13 @@ On the NVS fallback the same walk skips an empty `key_list` entry and one longer
 characters, which no call can address.
 
 **The settings store still decides when sequences are erased.** `?ERASE,NVS` and
-`?SEQ,CLEAR,ALL` clear the file too. A factory reset that blanks only NVS - the Wizard's writes
-0xFF over the NVS partition and leaves `spiffs` alone - takes the `seq_mig_done` marker with it,
-and a boot that finds the file without the marker clears it: `[SEQ] The settings store was
-erased since these sequences were saved (a factory reset): cleared them too.` The marker is
-written at every boot that lacks it (`migrateOldStoredCommands`), so only a wipe removes it.
+`?SEQ,CLEAR,ALL` clear the file too - on the large store, the small store's file as well, so
+nothing moves back in. A factory reset that blanks only NVS - the Wizard's writes 0xFF over the
+NVS partition and leaves `spiffs` and `wcbfs` alone - takes the `seq_mig_done` marker with it,
+and a boot that finds the file without the marker clears it (both stores' files, on the large
+store): `[SEQ] The settings store was erased since these sequences were saved (a factory
+reset): cleared them too.` The marker is written at every boot that lacks it
+(`migrateOldStoredCommands`), so only a wipe removes it.
 
 **The NVS fallback.** A boot that cannot mount the partition runs the store on the old NVS
 layout (`key_list` plus one string per key) for that boot, and says why:
@@ -529,8 +575,14 @@ it, or `?DEBUG,SEQNVS` asked for it (a test knob, RTC memory, one boot). The cra
 because the core builds LittleFS with its asserts on: a damaged file system can `abort()` inside
 the mount, and every later boot would mount it and crash the same way. An RTC word holds a
 marker while a mount runs; a boot after a panic or a watchdog reset that still finds it skips
-the mount. `?SEQ,CLEAR,ALL` on a fallback boot formats the file store, which is how a damaged
-one is started over.
+the mount. `?SEQ,CLEAR,ALL` on a fallback boot formats both stores' partitions, which is how a
+damaged one is started over. The small store opened beside the large one (to move it in, below)
+has a marker of its own: a crash there formats `spiffs` at the next boot and keeps the large
+store - `[SEQ] The board crashed opening the 128 KB sequence store last boot: started it over.`
+
+A format writes only LittleFS's superblock pair: the core's `esp_littlefs_format_partition`
+erases nothing else (read from the 3.3.4 library). So the 4 MB `wcbfs` formats as fast as the
+128 KB `spiffs`.
 
 **Moving NVS sequences in.** Every boot that mounts moves whatever NVS still lists into the
 file, in one rewrite, then reads each back before removing it from NVS: `[SEQ] Moved <n>
@@ -542,9 +594,31 @@ dropped from the list; a value the file cannot take (a line break, or no room) s
 unused, and the boot says so. A reset anywhere in the move loses nothing: the next boot moves
 again.
 
+**Moving the small store in.** Every boot on `wcbfs` mounts `spiffs` beside it (at `/seqold`,
+only for the move) and moves what its `/seqs` holds (`moveSmallStoreIn`), before the NVS move:
+
+- The usual case, the first boot after the Wizard writes the 8 MB table: `wcbfs` is empty, so
+  the file is copied whole, read back byte for byte, and then deleted from `spiffs`: `[SEQ] Moved
+  <n> sequence(s) (<bytes> bytes) from the 128 KB store into wcbfs.` A copy that does not read
+  back the same is kept, and so is the old file. The next boot finds both, and the old file wins.
+- Both files the same: a reset came between a move's copy and its delete, and the old one goes.
+- Both files, different. The small store's is the newer: only firmware or a table without
+  `wcbfs`, or a boot that could not open it, writes there while `wcbfs` exists. So it is merged
+  in (`mergeOld`): its value replaces the large file's for every key both hold, its other
+  sequences go last in its order, each while the large store's caps allow, as a save would.
+  Only what then reads back from `wcbfs` is taken out of `spiffs`. The rest stays there,
+  unused, and is tried again at the next boot: `[SEQ] Merged the 128 KB store's sequences into
+  wcbfs: <r> replaced (they were newer), <a> added; <s> did not fit or did not read back and stay
+  there, unused.` The merge indexes the small file in a heap array (28 bytes a sequence). One too
+  big for the heap is left as it is, and the boot says so.
+
 **Going back to firmware before the store** shows no sequences: they are in the file, which
 older firmware does not read. Restore them from a backup there. Coming forward again, the file
-is still there, and what the older firmware saved in NVS moves in beside it.
+is still there, and what the older firmware saved in NVS moves in beside it. **Going back to the
+min_spiffs table** (an older Wizard's or Intellex's full flash, which writes `_part.bin`, or an
+Arduino IDE upload) leaves the board on an empty small store: its sequences are on `wcbfs`, which
+no table then names. Restore them from a backup, or flash the 8 MB table again: `wcbfs` is still
+there, and what was saved on the small store meanwhile is merged in, newer.
 
 ## 3c. Running sequences: nested recall and the cycle guard
 
@@ -756,6 +830,7 @@ Full worked example: `WCBClient/examples/SequenceInventory`.
 
 | Date | Change | Commit |
 |---|---|---|
+| 2026-12-06 | §3d: two stores. A board the Wizard flashes with the 8 MB table (`Code/bin/partitions_8MB.csv`, written only on a chip measured at 8 MB or more, with a bootloader declaring it) keeps its sequences on `wcbfs`, 4 MB at 0x400000: 122,880 bytes and at most 1,000 sequences, both caps set by the config pull's 64 parts. Every other board keeps the 32 KB store on `spiffs`. The first boot on `wcbfs` moves the small store in; a small-store file found beside it later is newer and merged in. `?NVS` and the boot line name the store and its caps, and `?VERSION` adds a `Sequence store:` line the Wizard's pager reads. Branch `storage-8mb`, not bench-run. | (branch `storage-8mb`) |
 | 2026-10-23 | §3a: a value longer than one reply comes in parts (`SEQVAL_PART_REQ` 31, `SEQVAL_PART` 34, `WCB_ResultWire.h`, shared with `WCB_Client` 1.20.0; [MGMT_RELAY.md](MGMT_RELAY.md) §10), joined by the requester and delivered once; `TOOBIG` only to a requester that cannot take parts. The SEQVAL dedup is on (requester, key, part), an old request counting as part 0. HIL `inv.seqget_parts`, `inv.push_long_sequence`; `inv.seqget_largest` expects the value whole past one reply. | — |
 | 2026-10-23 | §3: an old one-reply request for a list too long for one reply gets the `[ERROR] Result too large to relay` text again instead of no answer (Greg: keep the error). | — |
 | 2026-10-24 | §3a, §3b: a `?SEQ,SAVE` reads its key and value in place and writes the value from there (`saveSequenceChars`, `seqStorePut(key, p, n)`, the splitter's slice enqueue), about 2× its length in heap instead of 7×: the whole 3,999 saves on a classic ESP32 hosting its access point, over USB and through a relay (24-chunk sessions on both chips). Greg: "it should work as long as it has enough room to store it in the board". HIL `inv.push_long_sequence` now stores it on W2. | — |

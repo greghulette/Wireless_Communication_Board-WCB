@@ -854,7 +854,7 @@ void printCommandHelp(const String &cmd) {
         Serial.println(F("\nNotes:"));
         Serial.println(F("  - The image is written to the inactive slot; a failed or aborted"));
         Serial.println(F("    session leaves the RUNNING firmware untouched."));
-        Serial.println(F("  - Requires the min_spiffs partition scheme (2 x ~1.9MB OTA slots)."));
+        Serial.println(F("  - Requires min_spiffs's 2 x ~1.9MB OTA slots (min_spiffs or the 8 MB table)."));
         Serial.println(F("  - Each chunk is acknowledged with [OTA:ACK,...] for flow control."));
         Serial.println(F("  - RC/telemetry passthrough is paused while chunks are flowing so"));
         Serial.println(F("    it cannot crowd out those ACK lines."));
@@ -948,7 +948,9 @@ void printCommandHelp(const String &cmd) {
         Serial.println(F("\nNotes:"));
         Serial.println(F("  - Key names are case sensitive"));
         Serial.println(F("  - A key is at most 15 characters; a sequence at most 3999"));
-        Serial.println(F("  - The store holds 32 KB of sequences - hundreds; ?NVS shows how full"));
+        Serial.println(F("  - The store holds 32 KB of sequences - hundreds. A board flashed from"));
+        Serial.println(F("    the Wizard with 8 MB of flash holds 120 KB, up to 1000 sequences."));
+        Serial.println(F("    ?NVS shows how full; ?VERSION says which"));
         Serial.println(F("  - A top-level ;Ckey fires on ALL boards that have 'key' (once each)."));
         Serial.println(F("    Same name on several boards = they all trigger together."));
         Serial.println(F("  - Add ,L to fire local-only: ;Ckey,L runs just this board."));

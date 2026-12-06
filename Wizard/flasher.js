@@ -304,10 +304,26 @@ async function getBinaryData(binaryType, onLog) {
       showToast(`⚠️ Could not fetch bootloader/partition files (${e.message}) — flashing app only; partition-table migration check SKIPPED this run`, 'warning', 10000);
     }
 
+    // The 8 MB flash set (Code/bin/build.sh): a partition table whose rows 0-5 are min_spiffs's plus "wcbfs", a 4 MB
+    // LittleFS above 0x400000 that the sequence store moves into (120 KB of sequences instead of 32), and for the
+    // classic ESP32 a bootloader declaring 8 MB, without which the app cannot read past 4 MB. Optional - a build from
+    // before it has none, and every board then keeps min_spiffs. Chosen only after the flash size is measured
+    // (flashFirmware, Step 3a).
+    const big = { part: null, boot: null };
+    if (hasBootPart) {
+      try {
+        big.part = await fetchBySuffix(`_${binaryType}_part_8MB.bin`);
+        if (binaryType !== 'ESP32S3') big.boot = await fetchBySuffix(`_${binaryType}_boot_8MB.bin`);
+      } catch (e) {
+        big.part = big.boot = null;
+        onLog(`No 8 MB partition table in this build (${e.message}) - every board keeps the 4 MB layout`);
+      }
+    }
+
     const bootKB = Object.values(boot).reduce((s, b) => s + (b ? b.byteLength : 0), 0);
     const totalKB = Math.round((images.reduce((s, i) => s + i.buf.byteLength, 0) + bootKB) / 1024);
     onLog(`Loaded ${totalKB} KB (${hasBootPart ? 'boot + partitions + app' : 'app only'})`);
-    return { images, boot, hasBootPart };
+    return { images, boot, hasBootPart, big };
 
   } catch (e) {
     onLog(`GitHub fetch failed: ${e.message}`);   // the technical detail, always
@@ -673,13 +689,38 @@ async function flashFirmware(port, hwVersion, { onProgress, onLog, onStatus, app
     // !fw.hasBootPart → transient fetch failure already warned loudly in
     // getBinaryData; no bootloader exists to write, so nothing to block.
   } else if (fw.boot.single) {
-    // Classic ESP32: single compiled bootloader (PICO, 8 MB) — unchanged.
+    // Classic ESP32: the single compiled bootloader, declaring 4 MB (min_spiffs), unless the 8 MB table is chosen below.
     bootImage = { buf: fw.boot.single, address: bootAddr };
+  }
+
+  // ── Step 3a-2: which partition table ──────────────────────────────
+  // The 8 MB one (the 4 MB wcbfs sequence store) on a chip measured at 8 MB or more, when this build has it - with a
+  // bootloader that declares 8 MB or more: the S3's size-matched one above, the classic ESP32's _boot_8MB. Anything else
+  // keeps min_spiffs: a 4 MB chip given a bootloader declaring 8 MB does not boot. A board ALREADY on the 8 MB table
+  // keeps it when the size cannot be measured - writing min_spiffs over it would leave its sequences on a partition no
+  // table names - so an update stays app-only. (The S3 then has no size-matched bootloader, and the guard below refuses
+  // any write that needs one; the classic ESP32 needs _boot_8MB for that.)
+  let fwImages = fw.images;
+  if (fw.big?.part) {
+    const bootFits = binaryType === 'ESP32S3' ? !!bootImage : !!fw.big.boot;
+    let useBig = bootFits && flashSizeMB >= 8;
+    if (!useBig && !flashSizeMB && (binaryType === 'ESP32S3' || fw.big.boot)) {
+      useBig = (await comparePartitionTable(loader, { buf: fw.big.part })) === 'match';
+      if (useBig) onLog('Flash size unknown, but the board already has the 8 MB partition table - keeping it');
+    }
+    if (useBig) {
+      fwImages = fw.images.map(img => (img.address === 0x8000 ? { buf: fw.big.part, address: 0x8000 } : img));
+      if (binaryType !== 'ESP32S3') bootImage = { buf: fw.big.boot, address: bootAddr };
+      if (flashSizeMB) onLog(`${flashSizeMB} MB flash: the 8 MB partition table (sequence store on wcbfs, 120 KB)`);
+    } else {
+      onLog(flashSizeMB ? `${flashSizeMB} MB flash: the 4 MB partition table (min_spiffs)`
+                        : 'Flash size unknown: the 4 MB partition table (min_spiffs)');
+    }
   }
 
   // Full image set: bootloader (when selected) + partitions + app.
   // [{ buf: ArrayBuffer, address: number }, ...]
-  const flashImages = bootImage ? [bootImage, ...fw.images] : fw.images;
+  const flashImages = bootImage ? [bootImage, ...fwImages] : fwImages;
 
   // ── Step 3b: Decide what to flash ──────────────────────────────
   let imagesToFlash;
@@ -841,11 +882,13 @@ async function flashFirmware(port, hwVersion, { onProgress, onLog, onStatus, app
   }
 
   // ── Step 3c: reset the OTA boot selector (ALWAYS) + erase NVS (factory only) ──
-  // WCB partition layout (PartitionScheme=min_spiffs):
+  // WCB partition layout (PartitionScheme=min_spiffs; the 8 MB table has these same rows):
   //   nvs     @ 0x9000,  size 0x5000  (20 KB)
   //   otadata @ 0xE000,  size 0x2000  (8 KB — two 4 KB flash sectors)
   //   ota_0   @ 0x10000, size 0x1E0000 (~1.9 MB)
   //   ota_1   @ 0x1F0000
+  //   spiffs  @ 0x3D0000 (128 KB: the sequence store on min_spiffs), coredump @ 0x3F0000
+  //   wcbfs   @ 0x400000, size 0x400000 (8 MB table only: the sequence store, moved in at its first boot)
   //
   // ALWAYS erase otadata on an esptool flash. esptool writes the app to ota_0
   // (0x10000), so the boot selector MUST point at ota_0 afterward — otherwise a

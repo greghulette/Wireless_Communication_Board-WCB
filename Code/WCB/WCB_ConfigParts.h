@@ -47,11 +47,12 @@ static const size_t   CFGP_PART_DATA     = 2880;   // default part data size D (
 static const size_t   CFGP_PART_DATA_MIN = 512;    // smallest D: the WIFI,AP|JOIN passphrase and EPASS sit in the
                                                    // chain's first ~300 characters, so they stay whole inside part 1
 // K above this is ERROR TOOBIG, which no board reaches (docs/MGMT_RELAY.md §10): 64 x 2880 = 184,320 characters. The
-// largest config a board can hold is under 142,000: a full sequence store is 32,768 bytes of '<key>,<value>' lines,
-// each riding the pull as '^?SEQ,SAVE,<key>,<value>' (its line + 10), and at its most sequences (94 one-character keys,
-// then two-character ones with one-character values: 6,572 lines) that is 98,488 characters; 100 variables add
-// 3,700; every other setting lives in the 20 KB settings store and adds less than 40,000. It was 16 (46,080), which a
-// store of a few thousand short sequences passed. Every pull requester since F13 reads K as up to 2 digits (the
+// largest config a board can hold is under 176,600. Each sequence rides the pull as '^?SEQ,SAVE,<key>,<value>' (its
+// '<key>,<value>' line + 10). The large store (wcbfs, the 8 MB table) holds 122,880 bytes and at most 1,000 sequences -
+// caps chosen to fit here (WCB_SeqStore.h) - so 132,880 characters. A full small store (32,768 bytes) at its most
+// sequences (94 one-character keys, then two-character ones with one-character values: 6,572 lines) is 98,488. 100
+// variables add 3,700; every other setting lives in the 20 KB settings store and adds less than 40,000. It was 16
+// (46,080), which a store of a few thousand short sequences passed. Every pull requester since F13 reads K as up to 2 digits (the
 // Wizard's parseConfigPart, the harness's parse_part), so raising it changes no line format.
 static const unsigned CFGP_MAX_PARTS     = 64;
 static const unsigned CFGP_UTF8_BACKOFF  = 3;      // a UTF-8 character has at most 3 continuation bytes

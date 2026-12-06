@@ -13,20 +13,22 @@ const FAKE_ESPTOOL = fs.readFileSync(path.join(__dirname, '..', 'lib', 'fake_esp
 // Each published file's first byte says which it is, so a write list reads as the files chosen.
 const FIRST = { ESP32: 0xA1, ESP32_part: 0xB1, ESP32_boot: 0xC1, ESP32S3: 0xA3, ESP32S3_part: 0xB3,
                 ESP32S3_boot_16MB: 0xD6, ESP32S3_boot_8MB: 0xD8, ESP32S3_boot: 0xDA };
+// A build with the 8 MB flash set (Code/bin/build.sh): a second table per target and the classic 8 MB bootloader.
+const FIRST8 = { ...FIRST, ESP32_part_8MB: 0xB8, ESP32S3_part_8MB: 0xB9, ESP32_boot_8MB: 0xC8 };
 const NAME = (k) => `WCB_9.9.9_010101RJAN2030_${k}.bin`;
-const image = (k) => Buffer.from([FIRST[k], ...Array.from({ length: 31 }, (_, i) => (i * 7) & 0xFF)]);
+const image = (k, first = FIRST) => Buffer.from([first[k], ...Array.from({ length: 31 }, (_, i) => (i * 7) & 0xFF)]);
 
-async function setup(page) {
+async function setup(page, first = FIRST) {
   const listings = [];
   await page.route('**/vendor/esptool-js/**', (route) => route.fulfill({ status: 200, contentType: 'text/javascript', body: FAKE_ESPTOOL }));
   await page.route('https://api.github.com/**', (route) => {
     listings.push(route.request().url());
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(
-      Object.keys(FIRST).map((k) => ({ type: 'file', name: NAME(k), download_url: `https://fake.invalid/${NAME(k)}` }))) });
+      Object.keys(first).map((k) => ({ type: 'file', name: NAME(k), download_url: `https://fake.invalid/${NAME(k)}` }))) });
   });
   await page.route('https://fake.invalid/**', (route) => {
     const k = /_(ESP32[^.]*)\.bin$/.exec(route.request().url())[1];
-    return route.fulfill({ status: 200, contentType: 'application/octet-stream', body: image(k) });
+    return route.fulfill({ status: 200, contentType: 'application/octet-stream', body: image(k, first) });
   });
   await openWizard(page);
   await install(page);
@@ -107,6 +109,47 @@ test('wizard.flasher_fake_helpers the flasher: a detected chip overrides the HW 
   // only ever a ?ref= query value (getBinaryData, fetchLatestFirmwareVersion), where it is harmless; pinned as it is.
   expect(branches).toEqual(['feature/x', 'WIFI', 'main', 'feature/x', 'main', 'main', 'dev', 'main', 'main',
                             [true, false, false, false, false, true]]);
+  expect(page.wizErrors).toEqual([]);
+});
+
+test('wizard.flasher_fake_8mb_table the 8 MB partition table (the large sequence store on wcbfs) goes only to a chip measured at 8 MB or more, with a bootloader declaring it - the classic ESP32 its _boot_8MB, the S3 its size-matched one; a 4 MB chip keeps min_spiffs; an Update FW of a board still on min_spiffs escalates once to the 8 MB set; and when the size cannot be measured a board already on the 8 MB table keeps it while one on min_spiffs stays there', async ({ page }) => {
+  await setup(page, FIRST8);
+  const P8 = (k) => [...image(k, FIRST8)];
+  const programmed = { 0x1000: [0xE9, 0, 0, 0] };
+
+  // Blank boards: the table follows the measured flash.
+  let r = await flash(page, { chip: 'ESP32-D0WD-V3', flashKB: 8192 }, 24);
+  expect(hex(r.writes)).toEqual(['0x1000:C8', '0x8000:B8', '0xe000:FF', '0x10000:A1']);
+  expect(r.logs.join('\n')).toContain('8 MB flash: the 8 MB partition table');
+  r = await flash(page, { chip: 'ESP32-D0WD-V3', flashKB: 4096 }, 24);
+  expect(hex(r.writes)).toEqual(['0x1000:C1', '0x8000:B1', '0xe000:FF', '0x10000:A1']);
+  r = await flash(page, { chip: 'ESP32-S3', flashKB: 8192 }, 32);
+  expect(hex(r.writes)).toEqual(['0x0:D8', '0x8000:B9', '0xe000:FF', '0x10000:A3']);
+  r = await flash(page, { chip: 'ESP32-S3', flashKB: 16384 }, 32);
+  expect(hex(r.writes)).toEqual(['0x0:D6', '0x8000:B9', '0xe000:FF', '0x10000:A3']);
+
+  // Update FW: a board on min_spiffs moves to the 8 MB set once, settings kept; one already on it stays app-only.
+  r = await flash(page, { chip: 'ESP32-D0WD-V3', flashKB: 8192, flash: { ...programmed, 0x8000: P8('ESP32_part') } }, 24,
+                  { appOnly: true });
+  expect(r.logs.join('\n')).toContain('Partition table mismatch');
+  expect(hex(r.writes)).toEqual(['0x1000:C8', '0x8000:B8', '0xe000:FF', '0x10000:A1']);
+  r = await flash(page, { chip: 'ESP32-D0WD-V3', flashKB: 8192, flash: { ...programmed, 0x8000: P8('ESP32_part_8MB') } },
+                  24, { appOnly: true });
+  expect(hex(r.writes)).toEqual(['0xe000:FF', '0x10000:A1']);
+
+  // Size unknown: what the board already has decides, so a failed measure never strands wcbfs behind min_spiffs.
+  r = await flash(page, { chip: 'ESP32-D0WD-V3', flash: { ...programmed, 0x8000: P8('ESP32_part_8MB') } }, 24,
+                  { appOnly: true });
+  expect(r.logs.join('\n')).toContain('already has the 8 MB partition table - keeping it');
+  expect(hex(r.writes)).toEqual(['0xe000:FF', '0x10000:A1']);
+  r = await flash(page, { chip: 'ESP32-D0WD-V3', flash: { ...programmed, 0x8000: P8('ESP32_part') } }, 24,
+                  { appOnly: true });
+  expect(hex(r.writes)).toEqual(['0xe000:FF', '0x10000:A1']);
+  // An S3 has no bootloader to write without a size, but its app still updates on the table it has.
+  r = await flash(page, { chip: 'ESP32-S3', flash: { 0x0: [0xE9, 0, 0, 0], 0x8000: P8('ESP32S3_part_8MB') } }, 32,
+                  { appOnly: true });
+  expect(r.logs.join('\n')).toContain('already has the 8 MB partition table - keeping it');
+  expect(hex(r.writes)).toEqual(['0xe000:FF', '0x10000:A3']);
   expect(page.wizErrors).toEqual([]);
 });
 

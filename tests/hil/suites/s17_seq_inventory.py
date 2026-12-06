@@ -1752,8 +1752,17 @@ NVS_BOOT = "Stored sequences are kept in the settings store this boot"
 # seqStoreReport's line on a fallback boot (WCB_SeqStore.cpp), with seqStoreBegin's reason for ?DEBUG,SEQNVS
 NVS_FALLBACK_LINE = ("Sequences: kept in the settings store this boot (?DEBUG,SEQNVS asked for it (a test knob); the next "
                      "boot uses the sequence store again)")
-REPORT_RX = re.compile(r"^Sequences: (\d+) in the sequence store, (\d+) of 32768 bytes \(partition spiffs: (\d+) of (\d+) "
-                       r"bytes used\)$")
+REPORT_RX = re.compile(r"^Sequences: (\d+) in the sequence store, (\d+) of (\d+) bytes(?:, at most (\d+) sequences)? "
+                       r"\(partition (\w+): (\d+) of (\d+) bytes used\)$")
+# The two stores (WCB_SeqStore.h): (bytes, count cap, partition). The small one on every min_spiffs board, the large one
+# on a board the Wizard flashed with the 8 MB table (Code/bin/partitions_8MB.csv). ?NVS's line says which.
+STORES = {32768: (None, "spiffs"), 122880: (1000, "wcbfs")}
+
+
+def _fill_bound(cap):
+    """How many fill sequences a 1000/200/40-character fill of a store of cap bytes can take, with room to spare: about
+    cap / 1000 of the long ones, then the shorter ones that find what is left."""
+    return cap // 1000 + 40
 
 
 def _store(w):
@@ -1845,10 +1854,10 @@ def seq_store_unreadable_retry_served(bench):
     assert not problems, "; ".join(problems)
 
 
-@test("seq.store_accounting", "?NVS reports the sequence store: its count matches ?SEQ,NAMES; a save grows it by exactly key + value + 2 bytes (one '<key>,<value>' line), an edit in place by the difference and keeps the name's place, a re-save of the same value changes nothing, and a clear gives it all back; none of it touches NVS's stored_cmds; the store holds 32768 bytes", needs=["wcb1"], links=[])
+@test("seq.store_accounting", "?NVS reports the sequence store: its count matches ?SEQ,NAMES; a save grows it by exactly key + value + 2 bytes (one '<key>,<value>' line), an edit in place by the difference and keeps the name's place, a re-save of the same value changes nothing, and a clear gives it all back; none of it touches NVS's stored_cmds; the store holds 32768 bytes, or 122880 on a board flashed with the 8 MB table", needs=["wcb1"], links=[])
 def store_accounting(bench):
     """WCB_SeqStore.h: the sequences are the lines of one file, '<key>,<value>' in save order, on the 128 KB 'spiffs'
-    partition; NVS keeps only the stored_cmds marker seq_mig_done."""
+    partition, or the 4 MB 'wcbfs' one of the 8 MB table; NVS keeps only the stored_cmds marker seq_mig_done."""
     w = usb_wcb(bench)
     _store_or_skip(w)
     k, v1, v2 = "HILSA", f";S1{marker('a')}", f";S1{marker('b')}^;S1{marker('c')}"
@@ -1860,8 +1869,9 @@ def store_accounting(bench):
         _, count0, names0 = _names(w)
         if count0 != n0:
             problems.append(f"?NVS counts {n0} sequences, ?SEQ,NAMES {count0}")
-        if cap != 32768:
-            problems.append(f"the store holds {cap} bytes, not 32768")
+        if cap not in STORES:
+            problems.append(f"the store holds {cap} bytes, not 32768 or 122880")
+        bench.note(f"W1's store: {cap} bytes ({'wcbfs, the 8 MB table' if cap == 122880 else 'spiffs, min_spiffs'})")
         try:
             w.run(f"?SEQ,SAVE,{k},{v1}")
             s1 = _store(w)
@@ -1889,25 +1899,29 @@ def store_accounting(bench):
     assert not problems, "; ".join(problems)
 
 
-@test("seq.store_full", "The sequence store fills to its 32768 bytes and no further: the save that does not fit says 'the sequence store is full' and leaves nothing listed or in ?backup; every stored one is in ?backup, whose chains stay whole; W2 still pulls W1's whole config in parts; a clear on the full store works and makes room for a save; all of it comes back out", needs=["wcb1", "wcb2"], links=[])
+@test("seq.store_full", "The sequence store fills to its byte cap (32768, or 122880 on the 8 MB table) and no further: the save that does not fit says 'the sequence store is full' and leaves nothing listed or in ?backup; every stored one is in ?backup, whose chains stay whole; W2 still pulls W1's whole config in parts; a clear on the full store works and makes room for a save; all of it comes back out", needs=["wcb1", "wcb2"], links=[])
 def store_full(bench):
-    """SEQ_FILE_MAX (WCB_SeqStore.h). Under half the 128 KB partition, so replacing or removing a sequence (a second
-    copy of the file, then a rename) always has room - the clear here runs on the full store. The whole config pulls
-    in parts (up to 64 of 2880 bytes since 2026-10-23, docs/MGMT_RELAY.md §10; with 1000-character values this store is
-    about 12). The fill values are a ;S0 marker and a comment, and nothing recalls them."""
+    """SEQ_FILE_MAX / SEQ_FILE_MAX_LARGE (WCB_SeqStore.h). The small store is under half the 128 KB partition and the
+    large one a thirty-fourth of wcbfs, so replacing or removing a sequence (a second copy of the file, then a rename)
+    always has room - the clear here runs on the full store, and on the large one it is the slowest replace there is.
+    The whole config pulls in parts (up to 64 of 2880 bytes since 2026-10-23, docs/MGMT_RELAY.md §10; with
+    1000-character values the small store is about 12, the large one about 44). The fill values are a ;S0 marker and a
+    comment, and nothing recalls them. Its 1000-character fill stays far under the large store's 1000-sequence cap;
+    seq.store_count_cap fills that one."""
     w = usb_wcb(bench)
     n0, b0, cap = _store_or_skip(w)
+    scale = max(1, cap // 32768)                     # the large store's ?backup and pull take about 4 times as long
     keys, refused, problems = [], [], []
     with config_guard(bench, 1):
         try:
             # 1000-character values fill the store; smaller ones then find what is left. It ends when a 40-character
-            # save is refused: 7 + 40 + 2 bytes that do not fit. Not bigger: a save costs about 7 times its length in
+            # save is refused: 8 + 40 + 2 bytes that do not fit. Not bigger: a save costs about 7 times its length in
             # heap while it runs, and W1 hosting its access point has about 19 KB (SEQUENCE_INVENTORY.md 3b).
             n = 0
             for size in (1000, 200, 40):
-                while n < 60:
+                while n < _fill_bound(cap):
                     n += 1
-                    key = f"HILSF{n:02d}"
+                    key = f"HILSF{n:03d}"
                     head = f";S0{marker('f')}^***"
                     out = w.run(f"?SEQ,SAVE,{key},{head}{'x' * (size - len(head))}", timeout=8)
                     if _has(out, f"Stored: Key='{key}'"):
@@ -1932,7 +1946,7 @@ def store_full(bench):
             if listed:
                 problems.append(f"refused key(s) listed by ?SEQ,NAMES: {listed}")
             # Every stored one in ?backup, and both one-line chains whole and CRC-valid at this size (tracker #90).
-            backup = w.run("?backup", timeout=40)
+            backup = w.run("?backup", timeout=40 * scale)
             saved = {x.split(",")[2] for x in backup if x.upper().startswith("?SEQ,SAVE,") and x.count(",") >= 3}
             problems += backup_chain_problems(backup, "?backup with the store full")
             missing = [k for k in keys if k not in saved]
@@ -1941,10 +1955,10 @@ def store_full(bench):
             leaked = [r[0] for r in refused if r[0] in saved]
             if leaked:
                 problems.append(f"refused key(s) in ?backup: {leaked}")
-            # The whole config still pulls: the reason the store stops at 32 KB.
+            # The whole config still pulls: the reason the store stops where it does.
             with Console(bench, 2) as c2:
                 try:
-                    r = pull_config(c2.dev, 1, parts=True, timeout=20)
+                    r = pull_config(c2.dev, 1, parts=True, timeout=20 * scale)
                     got = sum(1 for k in keys if f"?SEQ,SAVE,{k}," in r.text)
                     bench.note(f"W2 pulled W1's config with the store full: {len(r.text)} characters in "
                                f"{len(r.part_lengths)} part(s), {got} of {len(keys)} fill sequences in it")
@@ -1980,7 +1994,8 @@ def move_does_not_fit(bench):
     seq.store_moves_from_nvs. The phantom, over-3999 and line-break arms cannot be reached: a fallback save refuses each
     (nvsPut, saveStoredCommandsToPreferences), and only older firmware or a failed list rewrite left them in NVS."""
     w = usb_wcb(bench)
-    n0, b0, _ = _store_or_skip(w)
+    full0 = _store_or_skip(w)
+    n0, b0, _ = full0
     e0 = _stored_cmds(w)
     key, value = "HILNF", f";S0{marker('n')}^***" + "y" * 180
     keys, problems = [], []
@@ -1990,9 +2005,9 @@ def move_does_not_fit(bench):
         try:
             n = 0
             for size in (1000, 200, 40):
-                while n < 60:
+                while n < _fill_bound(full0[2]):
                     n += 1
-                    k = f"HILNF{n:02d}"
+                    k = f"HILNF{n:03d}"
                     head = f";S0{marker('f')}^***"
                     if _has(w.run(f"?SEQ,SAVE,{k},{head}{'x' * (size - len(head))}", timeout=8), f"Stored: Key='{k}'"):
                         keys.append(k)
@@ -2055,26 +2070,83 @@ def move_does_not_fit(bench):
     assert not problems, "; ".join(problems)
 
 
-@test("seq.store_report_line", "?NVS's last line on W1 is the whole sequence-store report: 'Sequences: N in the sequence store, x of 32768 bytes (partition spiffs: u of t bytes used)' with N the ?SEQ,NAMES count, x the size the chain's sequences make, u within t, and no READ ERROR or damaged-lines suffix (read-only)", needs=["wcb1"], links=[])
+@test("seq.store_report_line", "?NVS's last line on W1 is the whole sequence-store report: 'Sequences: N in the sequence store, x of 32768 bytes (partition spiffs: u of t bytes used)', or on the 8 MB table 'x of 122880 bytes, at most 1000 sequences (partition wcbfs: ...)', with N the ?SEQ,NAMES count, x the size the chain's sequences make, u within t, and no READ ERROR or damaged-lines suffix; ?VERSION's 'Sequence store:' line names the same store (read-only)", needs=["wcb1"], links=[])
 def store_report_line(bench):
     """Coverage re-scan 2026-10-12, seq.store_report. seqStoreReport (WCB_SeqStore.cpp) prints the record count, the
-    file size, and esp_littlefs_info's used / total for the 'spiffs' partition, then ' - READ ERROR' when the walk
-    failed and ' - damaged lines skipped' when it skipped any. STORE_RX (seq.store_accounting) matches only the head;
-    the fallback line is checked in seq.move_does_not_fit. The file is one '<key>,<value>\\n' line per sequence, as in
-    boot.banner_w1."""
+    file size and cap, the large store's count cap, and esp_littlefs_info's used / total for its partition, then
+    ' - READ ERROR' when the walk failed and ' - damaged lines skipped' when it skipped any. STORE_RX
+    (seq.store_accounting) matches only the head; the fallback line is checked in seq.move_does_not_fit. The file is one
+    '<key>,<value>\\n' line per sequence, as in boot.banner_w1. seqStoreVersionLine is what the Wizard's pager reads
+    (Wizard/app.js _parseSeqStoreLine)."""
     w = usb_wcb(bench)
     _store_or_skip(w)
     line = next((x.rstrip() for x in w.run("?NVS", timeout=6) if x.startswith("Sequences:")), "")
     m = REPORT_RX.match(line)
     assert m, f"the store line is {line!r}"
-    count, size, used, total = (int(v) for v in m.groups())
+    count, size, cap = (int(v) for v in m.groups()[:3])
+    most, part = (int(m.group(4)) if m.group(4) else None), m.group(5)
+    used, total = int(m.group(6)), int(m.group(7))
+    assert STORES.get(cap) == (most, part), f"a {cap}-byte store with count cap {most} on {part} is neither store"
     _, n, _ = _names(w)
     seqs = [t for t in snapshot(bench, 1) if t.upper().startswith("?SEQ,SAVE,")]
     want = sum(len(t) - len("?SEQ,SAVE,") + 1 for t in seqs)
-    bench.note(f"store line: {count} sequence(s), {size} bytes, partition {used} of {total} bytes used")
+    bench.note(f"store line: {count} sequence(s), {size} of {cap} bytes on {part}, partition {used} of {total} bytes used")
     assert count == n == len(seqs), f"the line counts {count}, ?SEQ,NAMES {n}, the chain {len(seqs)}"
     assert size == want, f"the line says {size} bytes; the chain's sequences make {want}"
     assert 0 < used <= total, f"partition usage {used} of {total}"
+    ver = next((x.rstrip() for x in w.run("?VERSION", timeout=6) if x.startswith("Sequence store:")), "")
+    want_ver = (f"Sequence store: {cap} bytes, {most} sequences (partition {part})" if most
+                else f"Sequence store: {cap} bytes (partition {part})")
+    assert ver == want_ver, f"?VERSION says {ver!r}, not {want_ver!r}"
+
+
+@test("seq.store_count_cap", "On a board flashed with the 8 MB table (the large store on wcbfs) the store takes 1000 sequences and no more: the 1001st save, however short, says 'the sequence store is full' and is not listed; a replace of a stored one still works at the cap; a clear makes room for one; all of it comes back out. Skips on the small store, which has no count cap", needs=["wcb1"], links=[])
+def store_count_cap(bench):
+    """SEQ_COUNT_MAX_LARGE (WCB_SeqStore.h): with the byte cap, it holds a full config of the large store inside a
+    config pull's 64 parts (B + 10*N <= 140,620). filePut counts the records its find walked past. The fill is the
+    shortest values worth storing (;S0 - nothing recalls them), sent in bursts as s30's many-sequences fill does."""
+    w = usb_wcb(bench)
+    n0, b0, cap = _store_or_skip(w)
+    most = STORES.get(cap, (None,))[0]
+    if not most:
+        raise Skip(f"W1's store holds {cap} bytes with no count cap: the small store (min_spiffs)")
+    keys, problems = [], []
+    with config_guard(bench, 1):
+        try:
+            # One save to a line (a value may hold '^', so saves are never chained), 8 back to back before the echo
+            # (s30 _fill_store's MANY_BURST: inside the RX buffer).
+            todo = [f"HILCC{i:04d}" for i in range(most - n0)]
+            for i in range(0, len(todo), 8):
+                chunk = todo[i:i + 8]
+                for k in chunk[:-1]:
+                    w.dev.send(f"?SEQ,SAVE,{k},;S0")
+                w.run(f"?SEQ,SAVE,{chunk[-1]},;S0", timeout=20)
+                keys += chunk
+            full = _store(w)
+            if full[0] != most:
+                problems.append(f"after the fill the store counts {full[0]}, not {most}")
+            extra = "HILCCX"
+            out = w.run(f"?SEQ,SAVE,{extra},;S0", timeout=8)
+            line = next((x.rstrip() for x in out if "Failed to store sequence" in x), None)
+            if not line or STORE_FULL not in line:
+                problems.append(f"the save past {most} sequences printed {line!r}, not '{STORE_FULL}'")
+            if extra in _names(w)[2]:
+                problems.append(f"{extra}, refused, is listed by ?SEQ,NAMES")
+            if keys and not _has(w.run(f"?SEQ,SAVE,{keys[0]},;S0;S0"), f"Stored: Key='{keys[0]}'"):
+                problems.append("a replace of a stored sequence at the count cap was refused")
+            if keys:
+                k = keys.pop()
+                w.run(f"?SEQ,CLEAR,{k}")
+                if not _has(w.run(f"?SEQ,SAVE,{extra},;S0"), f"Stored: Key='{extra}'"):
+                    problems.append("a save after a clear at the count cap did not fit")
+                keys.append(extra)
+        finally:
+            for i in range(0, len(keys), 8):
+                w.run("^".join(f"?SEQ,CLEAR,{k}" for k in keys[i:i + 8]), timeout=40)
+            w.run(f"?SEQ,CLEAR,HILCCX")
+        if _store(w)[:2] != (n0, b0):
+            problems.append(f"after the clears the store reads {_store(w)[:2]}, not {(n0, b0)}")
+    assert not problems, "; ".join(problems)
 
 
 @test("seq.value_over_3999_refused", "On W3 (an ESP32-S3, with the heap to copy the line) a 4000-character ?SEQ,SAVE value is refused with 'Failed to store sequence ... (it is 4000 characters - the limit is 3999). Not stored.', leaving ?SEQ,NAMES as it was and ?SEQ,GET NOTFOUND; a 3999-character one is stored and reads back whole, and is cleared", needs=["wcb3"], links=[])

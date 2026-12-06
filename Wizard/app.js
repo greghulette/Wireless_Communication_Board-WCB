@@ -45,6 +45,9 @@ let boardBaselines   = {};      // { boardIndex: BoardConfig } — last pulled f
 let boardBootChars   = {};      // { boardIndex: {funcChar,delimiter,cmdChar,over} } — the characters a board was
                                 //   seen to switch to outside a pull: its boot banner, or a push's character switch
                                 //   (boardGo); `over` is the baseline then held. Read through _liveChar.
+let boardSeqStore    = {};      // { boardIndex: {bytes,count} } — the sequence store a board said it runs (?version's
+                                //   "Sequence store:", its boot [SEQ] line, ?NVS); bytes 0 on its NVS fallback, count 0
+                                //   for no count cap. Read by seqStoreLimit. A board behind a relay never says.
 let boardFlashMode          = {};   // { boardIndex: 'configure'|'update'|'flash'|'factory' }
 const _boardFlashing        = {};   // { boardIndex: true } — set while esptool flash is in progress
 let boardAutoPushAfterFlash = {};   // always true — kept for compatibility, always auto-push after flash/erase
@@ -128,7 +131,7 @@ let generalSettingsDirty = false; // true when general settings have been change
 // ─── UI Version ───────────────────────────────────────────────────
 // Auto-updated by the pre-commit git hook whenever any Wizard/ file is committed.
 // Format: DD.HH:MM.R.MON.YYYY (Eastern time) — compare footer on local vs hosted to spot stale copies.
-const UI_VERSION = '05.17:22.R.NOV.2026';
+const UI_VERSION = '06.14:37.R.DEC.2026';
 
 // ─── Wizard / Firmware Version ────────────────────────────────────
 let _wizardOpen      = false;        // suppress mismatch modals while wizard is open
@@ -5136,21 +5139,45 @@ function applySeqPager(n) {
 }
 
 // ─── The sequence store's size ────────────────────────────────────
-// The WIFI firmware keeps a board's sequences in a file of their own, one 'key,value' line each, capped at
-// SEQ_STORE_BYTES (Code/WCB/WCB_SeqStore.h SEQ_FILE_MAX) rather than at a number of sequences - so the pager shows the
-// bytes they take beside the count (Greg, 2026-10-15). Worked out here from what a push would send (getSequencesFromUI),
-// so it follows an edit before it is pushed and needs nothing from a board behind a relay; it matches the board's own
-// boot line ("3 stored sequence(s) ... (83 of 32768 bytes)"). Amber from SEQ_STORE_NEAR, red past the cap: the board
-// refuses a ?SEQ,SAVE that does not fit ("no room"). Firmware older than the file store (fecd481, 29 Sep 2026) keeps
-// sequences in the settings store beside everything else, which has no such figure: the count alone there.
-const SEQ_STORE_BYTES = 32768;
-const SEQ_STORE_SINCE = new Date(2026, 8, 29);
+// The WIFI firmware keeps a board's sequences in a file of their own, one 'key,value' line each, capped in bytes rather
+// than at a number of sequences - so the pager shows the bytes they take beside the count (Greg, 2026-10-15). Worked out
+// here from what a push would send (getSequencesFromUI), so it follows an edit before it is pushed; it matches the
+// board's own boot line ("3 stored sequence(s) ... (83 of 32768 bytes)"). Amber from SEQ_STORE_NEAR, red past the cap:
+// the board refuses a ?SEQ,SAVE that does not fit ("no room"). Firmware older than the file store (fecd481, 29 Sep
+// 2026) keeps sequences in the settings store beside everything else, which has no such figure: the count alone there.
+// Two stores (Code/WCB/WCB_SeqStore.h): 32,768 bytes on min_spiffs's 128 KB partition, and on a board flashed with the
+// 8 MB table (Wizard/flasher.js) 122,880 bytes and at most 1,000 sequences on wcbfs. Which one only the board knows -
+// the table it was flashed with - so firmware from SEQ_STORE_LARGE_SINCE says it in ?version (boardSeqStore). Behind a
+// relay it is never asked: the pager then shows the small store's figure, and calls it full only past the large one's.
+const SEQ_STORE_BYTES       = 32768;    // WCB_SeqStore.h SEQ_FILE_MAX
+const SEQ_STORE_LARGE_BYTES = 122880;   // SEQ_FILE_MAX_LARGE
+const SEQ_STORE_LARGE_COUNT = 1000;     // SEQ_COUNT_MAX_LARGE
+const SEQ_STORE_SINCE       = new Date(2026, 8, 29);
+const SEQ_STORE_LARGE_SINCE = new Date(2026, 11, 6);
 const SEQ_STORE_NEAR  = 0.9;
 const _utf8Len = (str) => new TextEncoder().encode(str).length;
 
+// {bytes, count} from a line that says which store a board runs, or null: ?version's "Sequence store: 122880 bytes,
+// 1000 sequences (partition wcbfs)" / "...: 32768 bytes (partition spiffs)" / "...: the settings store this boot", the boot
+// line "[SEQ] 3 stored sequence(s) in the sequence store (83 of 32768 bytes[, at most 1000 sequences, on wcbfs])", and
+// ?NVS's "Sequences: 3 in the sequence store, 83 of 32768 bytes[, at most 1000 sequences] (partition ...)" or "Sequences:
+// kept in the settings store this boot (...)".
+function _parseSeqStoreLine(line) {
+  let m = /^Sequence store: (?:(\d+) bytes(?:, (\d+) sequences)?|the settings store)/.exec(line)
+       || /^\[SEQ\] \d+ stored sequence\(s\) in the sequence store \(\d+ of (\d+) bytes(?:, at most (\d+) sequences)?/.exec(line)
+       || /^Sequences: (?:\d+ in the sequence store, \d+ of (\d+) bytes(?:, at most (\d+) sequences)?|kept in the settings store)/.exec(line);
+  if (!m) return null;
+  return { bytes: m[1] ? Number(m[1]) : 0, count: m[2] ? Number(m[2]) : 0 };
+}
+
+// The cap the pager measures against: {bytes, count, sure}. What the board said when it has; otherwise from its
+// firmware's date, and not sure when that firmware may run either store.
 function seqStoreLimit(n) {
+  const told = boardSeqStore[n];
+  if (told) return { bytes: told.bytes, count: told.count, sure: true };
   const built = parseWCBVersion(String(boardConfigs[n]?.fwVersion || ''));
-  return built && built >= SEQ_STORE_SINCE ? SEQ_STORE_BYTES : 0;
+  if (!built || built < SEQ_STORE_SINCE) return { bytes: 0, count: 0, sure: true };
+  return { bytes: SEQ_STORE_BYTES, count: 0, sure: built < SEQ_STORE_LARGE_SINCE };
 }
 
 function seqStoreBytes(n) {
@@ -5161,18 +5188,28 @@ function updateSeqBytes(n) {
   const el = document.getElementById(`b${n}-seq-bytes`);
   if (!el) return;
   const cap = seqStoreLimit(n);
-  if (!cap) { el.textContent = ''; el.className = 'seq-pager-bytes'; el.title = ''; return; }
+  if (!cap.bytes) { el.textContent = ''; el.className = 'seq-pager-bytes'; el.title = ''; return; }
   const used = seqStoreBytes(n);
   const fmt = (v) => v.toLocaleString('en-US');
-  const over = used > cap;
-  const near = !over && used >= cap * SEQ_STORE_NEAR;
-  el.textContent = `· ${fmt(used)} of ${fmt(cap)} bytes`;
+  const seqs = cap.count ? getSequencesFromUI(n).length : 0;
+  const overCount = cap.count > 0 && seqs > cap.count;
+  // Not sure which store: only past the large one's bytes is it surely full; past the small one's, maybe (amber).
+  const over = cap.sure ? (used > cap.bytes || overCount) : used > SEQ_STORE_LARGE_BYTES;
+  const near = !over && used >= cap.bytes * SEQ_STORE_NEAR;
+  el.textContent = `· ${fmt(used)} of ${fmt(cap.bytes)} bytes` + (overCount ? `, ${fmt(seqs)} of ${fmt(cap.count)}` : '');
   el.className = 'seq-pager-bytes' + (over ? ' seq-bytes-over' : near ? ' seq-bytes-near' : '');
-  el.title = over
-    ? `These sequences take ${fmt(used)} bytes and the board holds ${fmt(cap)}: a push is refused for the ones that do `
-      + `not fit ("no room"). Shorten or remove ${fmt(used - cap)} bytes' worth.`
-    : near ? `${fmt(cap - used)} bytes left in the board's sequence store`
-    : 'The board\'s sequence store: each sequence takes its name, its commands and 2 bytes';
+  const most = cap.count ? `, at most ${fmt(cap.count)} sequences` : '';
+  el.title = !cap.sure
+    ? `This board's firmware holds ${fmt(SEQ_STORE_BYTES)} bytes of sequences, or ${fmt(SEQ_STORE_LARGE_BYTES)} (at most `
+      + `${fmt(SEQ_STORE_LARGE_COUNT)}) on a board flashed with the 8 MB partition table. Connect it over USB to see `
+      + 'which: each sequence takes its name, its commands and 2 bytes'
+    : overCount
+    ? `These are ${fmt(seqs)} sequences and the board holds ${fmt(cap.count)}: a push is refused for the ones past it`
+    : over
+    ? `These sequences take ${fmt(used)} bytes and the board holds ${fmt(cap.bytes)}: a push is refused for the ones that `
+      + `do not fit ("no room"). Shorten or remove ${fmt(used - cap.bytes)} bytes' worth.`
+    : near ? `${fmt(cap.bytes - used)} bytes left in the board's sequence store${most}`
+    : `The board's sequence store: each sequence takes its name, its commands and 2 bytes${most}`;
 }
 
 function seqPagerGo(n, page) {
@@ -6465,6 +6502,12 @@ class BoardConnection {
       const ver = verMatch[1].trim();
       if (boardConfigs[n]) boardConfigs[n].fwVersion = ver;
       updateBoardSwVersionDisplay(n);
+    }
+    // Which sequence store the board runs and its caps (WCB_SeqStore.cpp): ?version's line, the boot line, ?NVS's.
+    const store = _parseSeqStoreLine(line);
+    if (store) {
+      boardSeqStore[n] = store;
+      updateSeqBytes(n);
     }
     if (charDetected) {
       boardBootChars[n].over = boardBaselines[n];   // seen after this baseline: newer than it (_liveChar)
@@ -9369,13 +9412,21 @@ function _moveRemoteBoardToNumber(n, num, relayN) {
 const MGMT_PUSH_MAX_CMDS = 150;
 
 // How long to wait after a session before the next: long enough for the target to run what it queued (a ?SEQ,SAVE or
-// ?SEQ,CLEAR rewrites the sequence store, up to a few hundred ms; most commands take a few) and at least the 2 s after
-// which a target gives up a session that lost a chunk (handleMgmtPacket's busy guard), so a lost chunk costs that
-// session, never the next one too.
+// ?SEQ,CLEAR rewrites the sequence store, up to a few hundred ms on the 32 KB store; most commands take a few) and at
+// least the 2 s after which a target gives up a session that lost a chunk (handleMgmtPacket's busy guard), so a lost
+// chunk costs that session, never the next one too.
 const RELAY_SESSION_GAP_MS = 2500;
-function _relaySessionGap(session, funcChar = '?') {
+function _relaySessionGap(session, funcChar = '?', seqMs = 250) {
   const seq = session.list.filter((c) => /^SEQ,(SAVE|CLEAR),/i.test(c.slice(funcChar.length))).length;
-  return Math.max(RELAY_SESSION_GAP_MS, seq * 250 + (session.cmds - seq) * 25);
+  return Math.max(RELAY_SESSION_GAP_MS, seq * seqMs + (session.cmds - seq) * 25);
+}
+// What one ?SEQ,SAVE may take on board n. A replace rewrites the whole store file (WCB_SeqStore.cpp fileRewrite), so the
+// time scales with the store: 250 ms for the 32 KB one, four times that for the 120 KB one on wcbfs - extrapolated, not
+// yet measured on the bench. A board that has not said which store it runs (behind a relay, seqStoreLimit) is taken for
+// the large one when its firmware may have it: a gap too long costs seconds, one too short overflows its command queue.
+function _relaySeqSaveMs(n) {
+  const cap = seqStoreLimit(n);
+  return !cap.sure || cap.bytes > SEQ_STORE_BYTES ? 1000 : 250;
 }
 
 // One session's chunks through the relay, MGMT_CHUNK_DELAY apart, under a session id of its own.
@@ -9630,7 +9681,7 @@ async function boardGoRemote(n, opts = {}) {
       }
       // The target runs a session's commands from its queue: let it, and let a session that lost a chunk lapse
       // (_relaySessionGap), before the next one arrives.
-      if (s < sessions.length - 1) await sleep(_relaySessionGap(sessions[s], funcChar));
+      if (s < sessions.length - 1) await sleep(_relaySessionGap(sessions[s], funcChar, _relaySeqSaveMs(n)));
     }
     showToast(`WCB ${n}: ${changeLabel} sent via WCB ${relayN}`, 'success');
     termLog(relayN, `[Remote] All chunks sent for WCB ${n}`, 'sys');
