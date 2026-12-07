@@ -2,6 +2,7 @@
 #include "WCB_Storage.h" // Or wherever your commandDelimiter and parseCommandsAndEnqueue are
 #include "command_timer_queue.h"
 #include "WCB_Variables.h"   // isIfChainToken / evaluateIfCondition (IF gating)
+#include "WCB_SeqRepeat.h"   // seqRepeatOnStop: a ?STOP group ends the repeats too
 
 // '***' comment marker — defined in WCB.ino (mirrors WCB_Storage.cpp / WCB_Variables.cpp)
 extern String commentDelimiter;
@@ -244,6 +245,7 @@ void processCommandGroups() {
   const unsigned long groupDelay = commandGroups[currentGroupIndex].delayAfterPrevious;
 
   if (checkForTimerStopRequest(commandGroups[currentGroupIndex].commands[0])) {
+    seqRepeatOnStop(commandGroupsPath);   // the chain's lineage: a repeat's pass ends no repeat with it
     stopTimerSequence();
     return;
   }

@@ -41,9 +41,12 @@
 //     pass that cannot run (the sequence is gone, or longer than the whole queue)
 //     ends the repeat, and says so.
 //   - Ends at <max> as its last pass is queued: UNTIL is not checked after that.
-//   - ?STOP does not end a repeat (it stops the timer chain); ;R<key>,STOP does not
-//     stop a chain a pass started. Stopping a timed repeat at once takes both.
-//   - RAM only: a reboot ends every repeat. Loop task only.
+//   - ?STOP ends every repeat as well as the timer chain (seqRepeatOnStop, from all
+//     three of its paths: a typed line, the dispatcher, a ?STOP group) - except a
+//     ?STOP a pass runs, which clears only the chain: clearing what the previous
+//     pass left is the usual reason a repeated sequence holds one. ;R<key>,STOP and
+//     ;R,STOP end repeats only, not a chain a pass started.
+//   - RAM only: a reboot ends every repeat. Loop task only (seqRepeatOnStop excepted).
 // ════════════════════════════════════════════════════════════════════════════
 #include <Arduino.h>
 
@@ -53,6 +56,11 @@
 #define SEQ_REPEAT_MAX_MS      1800000UL  // 30 minutes, the longest ;t delay too
 #define SEQ_REPEAT_MAX_PASSES  10000
 
+struct SeqPath;   // WCB_Storage.h
+
 void     seqRepeatCommand(const String &message, int sourceID);   // the ;R verb: message is "R..." (no command char)
 void     seqRepeatService();                                      // loop(): run the passes that are due
 unsigned seqRepeatCount();                                        // repeats running now
+// ?STOP: end every repeat, unless `from` (the ?STOP's lineage) began at a repeat's pass. Any task: off the loop task
+// (serialCommandTask reads a typed ?STOP) it asks the next seqRepeatService() to, before that runs any pass.
+void     seqRepeatOnStop(const SeqPath &from);

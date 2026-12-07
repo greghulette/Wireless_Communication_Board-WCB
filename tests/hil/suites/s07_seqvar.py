@@ -156,6 +156,50 @@ def repeat_until_stop(bench):
             _rep_cleanup(w)
 
 
+@test("seq.repeat_qstop", "?STOP ends every repeat: typed on USB it ends two at once ('ended after 1 pass(es): stopped (?STOP).' each, then 'No repeats running.'), and inside a sequence run with ;C<key>,L it ends a third; a ?STOP inside a repeated sequence's own pass stops only the delays, so that repeat runs on to its most passes (hilrc counts 3)", needs=["wcb1"])
+def repeat_qstop(bench):
+    """WCB_SeqRepeat.cpp seqRepeatOnStop, from two of ?STOP's three paths: a typed line (read on serialCommandTask, so
+    the next seqRepeatService ends the repeats) and the dispatcher (a stored sequence's ?STOP token, its lineage read).
+    HILRX's ?STOP is on a pass's lineage when it repeats, which exempts it: clearing the previous pass's chain is why a
+    repeated sequence holds one."""
+    w = usb_wcb(bench)
+    extra = (("HILRX", f"?STOP^;V,{REP_VAR},INC"), ("HILR1", ";S0r1"))
+    problems = []
+    with config_guard(bench, 1):
+        try:
+            _rep_setup(w, *extra)
+            w.run(f";R{REP_KEY},5000,50")
+            w.run(";RHILR1,5000,50")
+            m = w.dev.mark()
+            w.send("?STOP")
+            for k in (REP_KEY, "HILR1"):
+                try:
+                    w.dev.expect(rf"^\[REPEAT\] '{k}' ended after 1 pass\(es\): stopped \(\?STOP\)\.", timeout=3, since=m)
+                except AssertionError:
+                    problems.append(f"a typed ?STOP did not end {k}: {[x.rstrip() for x in w.dev.since(m)][:6]}")
+            if "[REPEAT] No repeats running." not in [x.rstrip() for x in w.run(";R")]:
+                problems.append("a repeat still runs after ?STOP")
+            w.run(";RHILR1,5000,50")
+            m = w.dev.mark()
+            w.send(";CHILRX,L")
+            try:
+                w.dev.expect(r"^\[REPEAT\] 'HILR1' ended after 1 pass\(es\): stopped \(\?STOP\)\.", timeout=3, since=m)
+            except AssertionError:
+                problems.append(f"HILRX's ?STOP, run with ;C, did not end HILR1: {[x.rstrip() for x in w.dev.since(m)][:6]}")
+            w.run(f";V,{REP_VAR},0")
+            m = w.dev.mark()
+            w.send(";RHILRX,300,3")
+            try:
+                w.dev.expect(r"^\[REPEAT\] 'HILRX' ended after 3 pass\(es\): its most passes\.", timeout=5, since=m)
+            except AssertionError:
+                problems.append(f"HILRX's own ?STOP ended its repeat: {[x.rstrip() for x in w.dev.since(m)][:6]}")
+            if _rep_count(w) != 3:
+                problems.append(f"3 passes of HILRX left hilrc at {_rep_count(w)}")
+        finally:
+            _rep_cleanup(w, *(k for k, _ in extra))
+    assert not problems, "; ".join(problems)
+
+
 @test("seq.repeat_refused", "A repeat the board cannot run is refused with one line and starts nothing: no such sequence, an interval under 100 ms, 0 passes, an UNTIL that is not a condition (after IF's own line) - 'hilrc==1' among them, whose '=1' is not a number - an UNTIL that already holds ('hilrc<true' reads true as 1), a sequence repeating itself from its own body, a repeated sequence starting a repeat - in its last pass too, after the repeat's slot is free - and a fifth repeat while 4 run; ;R,STOP stops all 4", needs=["wcb1"])
 def repeat_refused(bench):
     """WCB_SeqRepeat.cpp seqRepeatCommand's refusals, each checked by its line and by hilrc staying 0. The two lineage

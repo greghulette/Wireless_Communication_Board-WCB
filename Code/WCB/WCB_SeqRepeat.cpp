@@ -25,6 +25,7 @@ struct Repeat {
   bool     waiting = false;   // a due pass is waiting for that much room
 };
 Repeat reps[SEQ_REPEAT_SLOTS];
+volatile bool stopAllAsked = false;   // a ?STOP read off the loop task (seqRepeatOnStop), for the next service
 
 const char *USAGE = "[REPEAT] Use ;R<key>,<ms>,<max>[,UNTIL,<condition>] to repeat a stored sequence, ;R<key>,STOP or "
                     ";R,STOP to stop, ;R to list.";
@@ -33,6 +34,11 @@ void endRepeat(Repeat &r, const char *why) {
   Serial.printf("[REPEAT] '%s' ended after %lu pass(es): %s.\n", r.key, (unsigned long)r.done, why);
   r.used = false;
   r.until = String();
+}
+
+void endAllForStop() {   // quiet when none runs: ?STOP has its own line
+  for (Repeat &r : reps)
+    if (r.used) endRepeat(r, "stopped (?STOP)");
 }
 
 Repeat *findRepeat(const String &key) {
@@ -266,7 +272,21 @@ void seqRepeatCommand(const String &message, int sourceID) {
                   "replaces the one running then.\n", r->key);
 }
 
+void seqRepeatOnStop(const SeqPath &from) {
+  if (from.depth && from.fromRepeat) return;   // a pass's own ?STOP: the chain only
+  if (!seqOnLoopTask()) {
+    stopAllAsked = true;
+    return;
+  }
+  stopAllAsked = false;
+  endAllForStop();
+}
+
 void seqRepeatService() {
+  if (stopAllAsked) {   // a typed ?STOP, before any pass runs
+    stopAllAsked = false;
+    endAllForStop();
+  }
   // A restart waits for a quiet queue (CLAUDE.md rule 11): no new passes while one is pending. They end with it.
   if (rebootPending || pwmRebootPending || restartImminent) return;
   for (Repeat &r : reps) {

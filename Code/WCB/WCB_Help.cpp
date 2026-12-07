@@ -941,9 +941,9 @@ void printCommandHelp(const String &cmd) {
         Serial.println(F("                       each run: once it holds, the repeat ends. Each run"));
         Serial.println(F("                       is fresh, so the IFs in 'key' see current values."));
         Serial.println(F("  ;Rkey,STOP           Stop repeating 'key'     ;R,STOP  Stop them all"));
-        Serial.println(F("                       ?STOP does not end a repeat, and ;R...,STOP does"));
-        Serial.println(F("                       not stop the delays a run started: for a 'key'"));
-        Serial.println(F("                       with ;t, send both to stop at once."));
+        Serial.println(F("                       These leave the delays a run started running."));
+        Serial.println(F("  ?STOP                Stop everything: the delays (;t) and every repeat."));
+        Serial.println(F("                       Inside a repeated sequence it stops the delays only."));
         Serial.println(F("  ;R                   List the repeats running (4 at most; a reboot"));
         Serial.println(F("                       ends them). Repeating a running key restarts it."));
         Serial.println(F("                       A repeated sequence cannot start a repeat. A run"));

@@ -799,9 +799,16 @@ command queue holds 200. Split it ...`). Each pass mounts the sequence store to 
 repeated sequence that holds `;t` starts a timed chain each pass, and that replaces whatever chain
 is running then; the start line says so. Pace a repeat with `<ms>`, not with delays inside it.
 
-**Stopping.** `;R<key>,STOP` and `;R,STOP` end repeats; they do not stop a timed chain a pass
-started. `?STOP` stops the timed chain (`stopTimerSequence`) and does not end a repeat, whose next
-pass would start a new chain. Stopping a timed repeat at once takes both; `?SEQ ?` says so.
+**Stopping.** `?STOP` stops everything: the timed chain (`stopTimerSequence`) and every repeat,
+each with `[REPEAT] '<key>' ended after <n> pass(es): stopped (?STOP).` and no line when none runs.
+All three of its paths call `seqRepeatOnStop(lineage)` first: a typed line
+(`processSerialCommandHelper`, top-level), the dispatcher (`seqCurPath`), and a `?STOP` group of a
+timed chain (`commandGroupsPath`). A typed line is read on `serialCommandTask`, where the repeats
+cannot be touched, so it leaves a request the next `seqRepeatService()` acts on before it runs any
+pass. **A `?STOP` that a repeat's own pass runs stops the chain only**: its lineage is marked
+(`SeqPath::fromRepeat`, above), and clearing the chain the previous pass left is the usual reason a
+repeated sequence holds one - ending the repeats there would end that sequence's own repeat on its
+first pass. `;R<key>,STOP` and `;R,STOP` end repeats only, not a timed chain a pass started.
 
 The Wizard's sequence builder reads `;R` as a step in the Sequences lane, and flags what the
 board would refuse ([SEQUENCE_BUILDER.md](SEQUENCE_BUILDER.md) §2). The command library offers
@@ -946,8 +953,10 @@ Full worked example: `WCBClient/examples/SequenceInventory`.
   `commandGroupsPath`.
 - Repeats (§3e): `Code/WCB/WCB_SeqRepeat.{h,cpp}` — `seqRepeatCommand()` (the `;R` verb, its
   refusals and the lineage rules), `seqRepeatService()` (in `loop()` after `processCommandGroups`,
-  skipped while the radio is away); `Code/WCB/WCB_Variables.cpp` — `evaluateIfCondition(expr, bad)`;
-  `Wizard/seq-builder.js` — `sbRepeatOf()`, its checks in `sbAnalyze()`.
+  skipped while the radio is away), `seqRepeatOnStop()` (`?STOP`: `processSerialCommandHelper`, the
+  dispatcher, `processCommandGroups`); `Code/WCB/WCB_Variables.cpp` — `evaluateIfCondition(expr, bad)`,
+  `parseConditionValue()`; `Wizard/seq-builder.js` — `sbRepeatOf()`, `sbCondProblem()`, its checks in
+  `sbAnalyze()`.
 
 ---
 
@@ -955,7 +964,8 @@ Full worked example: `WCBClient/examples/SequenceInventory`.
 
 | Date | Change | Commit |
 |---|---|---|
-| 2026-12-06 | From Travis's review of the branch. §3e: a pass marks its lineage (`SeqPath::fromRepeat`), so nothing it runs starts a repeat even after the repeat ended (its last pass, after `;R<self>,STOP`, a late `;t` group); a due pass waits for room for its whole body (`SEQ_RECALL_NOROOM`) and ends the repeat only when the body is longer than the queue; `UNTIL`'s right side must be an integer or `true`/`false`; `?STOP` and `;R,STOP` each stop only their own half. §3d: the 8 MB table with a bootloader declaring 4 MB reset-loops in the bootloader (the app-side fallback described before could never run, and is gone); the Wizard writes the matching bootloader on such a board, and a failed download of a listed 8 MB file is app-only instead of min_spiffs over the 8 MB table; the large store's stamp (`seq_big_gen`, `/seqstamp`) carries a clear-all or factory reset made without `wcbfs` into it. Not bench-run. | (branch `storage-8mb`) |
+| 2026-12-06 | §3e: `?STOP` ends every repeat as well as the timed chain, from all three of its paths (`seqRepeatOnStop`), except a `?STOP` a repeat's own pass runs, which clears the chain only. A typed one is read off the loop task, so the next `seqRepeatService()` ends them before any pass. Greg, on Travis's ask: stopping a timed repeat took both `?STOP` and `;R,STOP`. | (branch `storage-8mb`) |
+| 2026-12-06 | From Travis's review of the branch. §3e: a pass marks its lineage (`SeqPath::fromRepeat`), so nothing it runs starts a repeat even after the repeat ended (its last pass, after `;R<self>,STOP`, a late `;t` group); a due pass waits for room for its whole body (`SEQ_RECALL_NOROOM`) and ends the repeat only when the body is longer than the queue; `UNTIL`'s right side must be an integer or `true`/`false`; `?STOP` and `;R,STOP` each stop only their own half. §3d: the 8 MB table with a bootloader declaring 4 MB reset-loops in the bootloader (the app-side fallback described before could never run, and is gone); the Wizard writes the matching bootloader on such a board, and a failed download of a listed 8 MB file is app-only instead of min_spiffs over the 8 MB table; the large store's stamp (`seq_big_gen`, `/seqstamp`) carries a clear-all or factory reset made without `wcbfs` into it. Not bench-run. | `ab8f2e0` (branch `storage-8mb`) |
 | 2026-12-06 | New §3e: `;R<key>,<ms>,<max>[,UNTIL,<cond>]` repeats a stored sequence, each pass a fresh top-level run so its IFs see current variables (Travis's poll-until-done, pasted 20 times). 4 slots, served from `loop()`, held while the radio is away or a restart pending; a repeated sequence starts no repeat, and none repeats itself. `recallCommandSlot`'s body is now `recallSequenceTop`, which says whether it queued the body. Branch `storage-8mb`, not bench-run. | (branch `storage-8mb`) |
 | 2026-12-06 | §3d: two stores. A board the Wizard flashes with the 8 MB table (`Code/bin/partitions_8MB.csv`, written only on a chip measured at 8 MB or more, with a bootloader declaring it) keeps its sequences on `wcbfs`, 4 MB at 0x400000: 122,880 bytes and at most 1,000 sequences, both caps set by the config pull's 64 parts. Every other board keeps the 32 KB store on `spiffs`. The first boot on `wcbfs` moves the small store in; a small-store file found beside it later is newer and merged in. `?NVS` and the boot line name the store and its caps, and `?VERSION` adds a `Sequence store:` line the Wizard's pager reads. Branch `storage-8mb`, not bench-run. | (branch `storage-8mb`) |
 | 2026-10-23 | §3a: a value longer than one reply comes in parts (`SEQVAL_PART_REQ` 31, `SEQVAL_PART` 34, `WCB_ResultWire.h`, shared with `WCB_Client` 1.20.0; [MGMT_RELAY.md](MGMT_RELAY.md) §10), joined by the requester and delivered once; `TOOBIG` only to a requester that cannot take parts. The SEQVAL dedup is on (requester, key, part), an old request counting as part 0. HIL `inv.seqget_parts`, `inv.push_long_sequence`; `inv.seqget_largest` expects the value whole past one reply. | — |

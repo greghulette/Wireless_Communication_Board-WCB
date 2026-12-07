@@ -26,7 +26,7 @@ ____    __    ____  __  .______       _______  __       _______      _______.   
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 ///*****                                                                                                         *****////
 ///*****                                          Created by Greg Hulette.                                      *****////
-///*****                                          Version 7.1.2_062008RDEC2026                                  *****////
+///*****                                          Version 7.1.2_062045RDEC2026                                  *****////
 ///*****                                                                                                        *****////
 ///*****                                 So exactly what does this all do.....?                                 *****////
 ///*****                       - Receives commands via Serial or ESP-NOW                                        *****////
@@ -204,7 +204,7 @@ bool debugPWMEnabled = false;
 bool debugPWMPassthrough = false;  // Debug flag for PWM passthrough operations
 // WCB Board HW and SW version Variables
 int wcb_hw_version = 0;  // Default = 0, Version 1.0 = 1 Version 2.1 = 21, Version 2.3 = 23, Version 2.4 = 24, Version 3.1 = 31, Version 3.2 = 32
-String SoftwareVersion = "7.1.2_062008RDEC2026";
+String SoftwareVersion = "7.1.2_062045RDEC2026";
 
 // ESP-NOW Statistics
 unsigned long espnowSendAttempts = 0;
@@ -7712,10 +7712,12 @@ void processLocalCommand(const String &message) {
     // NEW FORMAT COMMANDS
     // ========================================
 
-    // --- ?STOP --- stops the running timer chain. A typed whole line is caught before the queue
+    // --- ?STOP --- stops the running timer chain, and ends every repeat (;R) unless a repeat's own pass runs it
+    // (seqRepeatOnStop reads this command's lineage). A typed whole line is caught before the queue
     // (processSerialCommandHelper) and a ?STOP group by the timer engine, but one from the mesh, a FRAG or a plain chain
     // lands here - and fell into the legacy 's' catch-all below, ACKed and ignored (WCB coverage re-scan #9).
     if (rootUpper == "STOP" && args.length() == 0) {
+        seqRepeatOnStop(seqCurPath);
         stopTimerSequence();
         return;
     }
@@ -10268,6 +10270,7 @@ void processSerialCommandHelper(String &data, int sourceID) {
     if (data.length() == 0) return;
     
     if (checkForTimerStopRequest(data)) {
+        seqRepeatOnStop(SeqPath{});   // a typed line is top-level: every repeat ends too (at the next service, off loop())
         stopTimerSequence();
         return;
     }
