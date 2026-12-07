@@ -697,28 +697,30 @@ uint32_t seqKeyHash(const String &key) {
     return h;
 }
 
-// Recall a Stored Command. recallSequenceTop says whether the body went into the queue (or the timer engine); a repeat
-// (;R, WCB_SeqRepeat.cpp) ends when a pass does not. recallCommandSlot is the same call for the callers that ignore it.
+// Recall a Stored Command. recallSequenceTop says whether the body went into the queue (or the timer engine), and a
+// repeat (;R, WCB_SeqRepeat.cpp) asks it for the body's size so a busy queue makes its pass wait instead of failing.
+// recallCommandSlot is the same call for the callers that ignore both.
 void recallCommandSlot(const String &key, int sourceID) { recallSequenceTop(key, sourceID); }
 
-bool recallSequenceTop(const String &key, int sourceID) {
+SeqRecall recallSequenceTop(const String &key, int sourceID, unsigned *needOut) {
+    if (needOut) *needOut = 0;
     if (key.length() > SEQ_KEY_MAX_LEN) {   // never stored; NVS would match the shorter key's first 15 characters
         Serial.printf("No command stored under key: '%s'\n", key.c_str());
-        return false;
+        return SEQ_RECALL_FAILED;
     }
     if (seqKeyReserved(key)) {              // key_list would run the sequence list as a command
         Serial.printf("'%s' is a reserved name, not a sequence.\n", key.c_str());
-        return false;
+        return SEQ_RECALL_FAILED;
     }
     String recalledCommand;
     const int got = seqStoreGet(key, recalledCommand);
     if (got < 0) {
         Serial.printf("Could not read sequence '%s' (%s) - not run.\n", key.c_str(), seqStoreError(got));
-        return false;
+        return SEQ_RECALL_FAILED;
     }
     if (got == SEQ_NOTFOUND || recalledCommand.isEmpty()) {
         Serial.printf("No command stored under key: '%s'\n", key.c_str());
-        return false;
+        return SEQ_RECALL_FAILED;
     }
 
     // "Recalling command for key ..." is printed below, once the queue reserve has accepted the expansion: a refused
@@ -750,7 +752,7 @@ bool recallSequenceTop(const String &key, int sourceID) {
     if (stripped.isEmpty()) {
         Serial.printf("Recalling command for key '%s': %s\n", key.c_str(), recalledCommand.c_str());
         Serial.println("Sequence contained only comments — nothing to execute.");
-        return false;
+        return SEQ_RECALL_FAILED;
     }
 
     // A recalled body may itself be a ?SEQ,SAVE / ?CS / ?MGMT chain whose value holds ';t'. A body runs grouped only
@@ -773,19 +775,23 @@ bool recallSequenceTop(const String &key, int sourceID) {
         if (commandQueueSpaces() < need + SEQ_QUEUE_RESERVE) {
             Serial.printf("Command queue nearly full — not expanding nested sequence '%s'. "
                           "Space repeated calls with ;T.\n", key.c_str());
-            return false;
+            return SEQ_RECALL_FAILED;
         }
     } else if (!viaTimer) {
         // A TOP-LEVEL body (;C, ONFIN, ONERR) is refused whole too when it cannot fit: it used to run its first part,
         // print one "queue is full" line per token it dropped (UART0 has no TX buffer), and lose the rest - a show
         // cut short with no single line saying so (WCB coverage re-scan #24). No reserve here: nothing runs under it.
+        // A repeat's pass (needOut) is told the size instead, and waits for room: other work that happens to be queued
+        // at that moment must not end a repeat whose body fits an idle queue.
         unsigned need = 1;
         for (unsigned i = 0; i < stripped.length(); i++) if (stripped[i] == commandDelimiter) need++;
+        if (needOut) *needOut = need;
         const unsigned room = commandQueueSpaces();
         if (room < need) {
+            if (needOut) return SEQ_RECALL_NOROOM;
             Serial.printf("Sequence '%s' has %u commands and the command queue has room for %u — not run. "
                           "Split it with ;T, or into smaller sequences.\n", key.c_str(), need, room);
-            return false;
+            return SEQ_RECALL_FAILED;
         }
     }
 
@@ -825,7 +831,7 @@ bool recallSequenceTop(const String &key, int sourceID) {
     lastReceivedViaESPNOW = _savedEspNowOrigin;
     inSequenceBody        = _savedSeqBody;
     if (onLoop) seqCurPath = _savedPath;
-    return true;
+    return SEQ_RECALL_RAN;
 }
 
 // Save a stored sequence ("<key>,<value>", from ?SEQ,SAVE / ?C). True when it was stored.

@@ -239,6 +239,39 @@ function sbRepeatOf(cmd, chars) {
   return { key, ms: Number(ms), max: Number(max), until, bad };
 }
 
+// What the board calls malformed in an IF or UNTIL condition (evaluateIfCondition and evalOneCondition,
+// Code/WCB/WCB_Variables.cpp), in a few words, or '' when it reads. Terms are <name><op><value>,
+// the operator the first of <= >= != = < > found, the value an integer within int32 or true/false; AND / OR between
+// terms, read left to right. A malformed IF skips its command on the board, and a malformed UNTIL refuses the repeat.
+function sbCondProblem(expr) {
+  const text = String(expr == null ? '' : expr).trim();
+  if (!text) return 'it is empty';
+  let have = false, op = '';
+  for (const raw of text.split(',')) {
+    const t = raw.trim();
+    const u = t.toUpperCase();
+    if (u === 'AND' || u === 'OR') {
+      if (!have || op) return `${u} is misplaced`;
+      op = u;
+      continue;
+    }
+    if (!t) continue;
+    const m = /^(.*?)(<=|>=|!=|=|<|>)(.*)$/.exec(t);
+    if (!m) return `"${t}" has no operator (= != < > <= >=)`;
+    if (!m[1].trim()) return `"${t}" names no variable`;
+    const v = m[3].trim();
+    const n = /^[+-]?\d{1,10}$/.test(v) ? Number(v) : NaN;
+    if (!/^(true|false)$/i.test(v) && !(n >= -2147483648 && n <= 2147483647)) {
+      return `"${t}" compares with ${v ? `"${v}"` : 'nothing'}, not a number or true/false`;
+    }
+    if (have && !op) return 'two conditions have no AND or OR between them';
+    have = true;
+    op = '';
+  }
+  if (op) return `it ends in ${op}`;
+  return have ? '' : 'it holds no condition';
+}
+
 // Does a stored value run on the timer engine? A delimited timer token, and no value verb (chainHasTimerToken).
 function sbHasTimer(value, chars) {
   const ch = sbChars(chars);
@@ -270,6 +303,10 @@ function sbAnalyze(model, ctx) {
         : { level: 'warn', ids: [e.id], text: `${trunc(cmd)} stores something from inside a sequence; check that is what you mean.` });
     }
     if (e.conds && e.conds.some(c => !String(c).trim())) out.push({ level: 'error', ids: [e.id], text: `The step at ${at} has an empty IF condition.` });
+    for (const c of e.conds || []) {
+      const p = String(c).trim() ? sbCondProblem(c) : '';
+      if (p) out.push({ level: 'error', ids: [e.id], text: `The IF condition ${trunc(String(c).trim())} at ${at} is malformed (${p}); the board skips the step.` });
+    }
     // A repeat (;R): the board refuses one it cannot take, one of the sequence itself, and one of a sequence it does
     // not have, when it starts (WCB_SeqRepeat.cpp seqRepeatCommand).
     const rp = sbRepeatOf(cmd, ch);
@@ -285,6 +322,8 @@ function sbAnalyze(model, ctx) {
       if (rp.max < 1 || rp.max > SB_REPEAT_MAX_PASSES) {
         out.push({ level: 'error', ids: [e.id], text: `The repeat at ${at} runs at most ${rp.max} times; the board takes 1 to ${SB_REPEAT_MAX_PASSES.toLocaleString('en-US')}.` });
       }
+      const up = rp.until ? sbCondProblem(rp.until) : '';
+      if (up) out.push({ level: 'error', ids: [e.id], text: `The repeat at ${at} has a malformed UNTIL condition (${up}); the board refuses the repeat.` });
       if (ctx.key && rp.key === ctx.key) {
         out.push({ level: 'error', ids: [e.id], text: `The step at ${at} repeats this sequence itself; the board refuses a repeat started from inside its own sequence.` });
         continue;
@@ -562,7 +601,7 @@ function sbLaneOf(cmd, ctx, dev) {
 
 const SB_CORE = {
   SB_DELAY_CAP_MS, SB_VALUE_MAX, SB_VALUE_HEAP_WARN, SB_REPEAT_MIN_MS, SB_REPEAT_MAX_PASSES,
-  sbParse, sbCompile, sbAnalyze, sbTimerToken, sbSplitRoute, sbJoinRoute, sbRecallKey, sbRepeatOf, sbHasTimer, sbFmt,
+  sbParse, sbCompile, sbAnalyze, sbTimerToken, sbSplitRoute, sbJoinRoute, sbRecallKey, sbRepeatOf, sbCondProblem, sbHasTimer, sbFmt,
   sbNewLibrary, sbMergeLibrary, sbNormalizeLibrary, sbDecodeCmd, sbDecodeBody, sbEncode, sbModeOf, sbLaneOf,
   sbToCanon, sbFromCanon, SB_HIDDEN_CMDS,
 };
@@ -1320,7 +1359,7 @@ function sbKeyProblem(key) {
   if (!key) return 'Give the sequence a key.';
   if (key.length > 15) return 'A key is at most 15 characters.';
   if (key.includes(',')) return 'A key cannot contain a comma.';
-  if (key === 'key_list' || key === 'seq_mig_done') return `"${key}" is reserved.`;
+  if (key === 'key_list' || key === 'seq_mig_done' || key === 'seq_big_gen') return `"${key}" is reserved.`;
   const tbody = $(`b${S.n}-seq-tbody`);
   for (const row of tbody ? tbody.querySelectorAll('tr') : []) {
     if (row.id === S.rowId) continue;

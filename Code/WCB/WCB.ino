@@ -26,7 +26,7 @@ ____    __    ____  __  .______       _______  __       _______      _______.   
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 ///*****                                                                                                         *****////
 ///*****                                          Created by Greg Hulette.                                      *****////
-///*****                                          Version 7.1.2_061613RDEC2026                                  *****////
+///*****                                          Version 7.1.2_062008RDEC2026                                  *****////
 ///*****                                                                                                        *****////
 ///*****                                 So exactly what does this all do.....?                                 *****////
 ///*****                       - Receives commands via Serial or ESP-NOW                                        *****////
@@ -204,7 +204,7 @@ bool debugPWMEnabled = false;
 bool debugPWMPassthrough = false;  // Debug flag for PWM passthrough operations
 // WCB Board HW and SW version Variables
 int wcb_hw_version = 0;  // Default = 0, Version 1.0 = 1 Version 2.1 = 21, Version 2.3 = 23, Version 2.4 = 24, Version 3.1 = 31, Version 3.2 = 32
-String SoftwareVersion = "7.1.2_061613RDEC2026";
+String SoftwareVersion = "7.1.2_062008RDEC2026";
 
 // ESP-NOW Statistics
 unsigned long espnowSendAttempts = 0;
@@ -1350,6 +1350,7 @@ typedef struct {
   uint8_t seqDepth;   // entries in this command's sequence lineage (0 = top-level). The lineage itself -
                       // seqDepth uint32_t hashes - sits IN FRONT of cmd in the same allocation, so whatever
                       // dequeues an item frees commandItemBlock(), NEVER item.cmd.
+  bool seqRepeat;     // the lineage's SeqPath::fromRepeat: it began at a repeat's pass (;R, WCB_SeqRepeat.cpp)
 } CommandQueueItem;
 static_assert(sizeof(CommandQueueItem) <= 12, "commandQueue has 200 slots - every byte here costs 200");
 // Start of an item's allocation: the lineage hashes sit IN FRONT of cmd (enqueueCommand). Plain parameters, not
@@ -2919,6 +2920,7 @@ void enqueueCommand(const char *cmd, size_t cmdLen, int sourceID, int originEspn
   }
   if (pathBytes) memcpy(block, seqCurPath.key, pathBytes);
   item.seqDepth = depth;
+  item.seqRepeat = depth && seqCurPath.fromRepeat;
   item.cmd = block + pathBytes;
 
   memcpy(item.cmd, cmd, cmdLen);
@@ -11179,7 +11181,7 @@ Serial.printf("Normal struct size: %d\n", sizeof(espnow_struct_message));
   // command — ETM, serial, MGMT, wizard relay) short-circuits silently
   // and the board appears alive but accepts no commands. Drive a hard
   // visible error and reboot rather than continuing as a brick.
-  commandQueue = xQueueCreate(200, sizeof(CommandQueueItem));
+  commandQueue = xQueueCreate(COMMAND_QUEUE_SLOTS, sizeof(CommandQueueItem));
   if (!commandQueue) {
     Serial.println("FATAL: Failed to create command queue!");
     Serial.println("       The board cannot accept any commands without it.");
@@ -11598,6 +11600,7 @@ void loop() {
     SeqPath itemPath = {};                  // this item's lineage sits in front of its text (enqueueCommand)
     if (inItem.cmd) {
       itemPath.depth = inItem.seqDepth;
+      itemPath.fromRepeat = inItem.seqRepeat;
       if (itemPath.depth)
         memcpy(itemPath.key, commandItemBlock(inItem.cmd, inItem.seqDepth), itemPath.depth * sizeof(uint32_t));
       free(commandItemBlock(inItem.cmd, inItem.seqDepth));   // NOT inItem.cmd - it points past the lineage
@@ -11628,6 +11631,7 @@ void loop() {
     // (serial/ETM/MGMT/receive) reset it too, so this just closes the drain-boundary leak.
     inSequenceBody   = false;
     seqCurPath.depth = 0;                   // same drain-boundary reason: nothing outside a dispatch has a lineage
+    seqCurPath.fromRepeat = false;
     if (!quietWindowExempt)
       lastCommandProcessedMs = millis();   // deferred-restart quiet-window clock (see below)
   }

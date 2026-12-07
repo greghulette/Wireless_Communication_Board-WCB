@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
-#include "esp_flash.h"       // esp_flash_get_size: the flash this board's bootloader declares
+#include "esp_random.h"      // esp_random: the large store's stamp
 #include "esp_system.h"      // esp_reset_reason
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -33,6 +33,9 @@ extern Preferences preferences;
 #define SEQ_OLD_BASE        "/seqold"
 #define SEQ_OLD_PATH        SEQ_OLD_BASE "/seqs"
 #define SEQ_OLD_TMP_PATH    SEQ_OLD_BASE "/seqs.tmp"
+#define SEQ_STAMP_PATH      SEQ_BASE "/seqstamp"      // the large store's stamp (stampLargeStore), beside its file
+#define SEQ_STAMP_TMP_PATH  SEQ_BASE "/seqstamp.tmp"
+#define SEQ_STAMP_KEY       "seq_big_gen"             // ... and its NVS copy, in SEQ_NVS_NS (seqKeyReserved)
 #define SEQ_NVS_NS          "stored_cmds"
 #define SEQ_MIN_FREE_HEAP   6144     // refuse to mount below this much free heap
 
@@ -54,6 +57,7 @@ static bool        partitionMissing = false;   // no "spiffs" partition: nothing
 static const char *fallbackWhy      = "the store was never started";
 static const char *seqPart          = SEQ_PARTITION_SMALL;   // the partition this boot's store is on
 static bool        largeStore       = false;                 // ... and it is wcbfs
+static uint32_t    bigStamp         = 0;                     // the large store's stamp this boot (0: none written)
 static size_t      fileMax          = SEQ_FILE_MAX;          // its caps (WCB_SeqStore.h)
 static unsigned    countMax         = 0;                     // 0: no count cap
 static int         lockDepth        = 0;       // SeqLock nesting: the outermost one unmounts
@@ -239,14 +243,6 @@ static esp_err_t formatPartition(const char *label) {
   return err;
 }
 static esp_err_t formatStore() { return formatPartition(seqPart); }
-
-// Does the bootloader declare the flash p sits in? The app reads only that much (the core is built without
-// CONFIG_SPI_FLASH_SIZE_OVERRIDE, so esp_flash_get_size is the bootloader header's size, not the chip's). An 8 MB table
-// written with a 4 MB bootloader - an Arduino IDE upload at FlashSize=4M, or a hand flash - leaves wcbfs past it.
-static bool partitionReachable(const esp_partition_t *p, uint32_t &flash) {
-  flash = 0;
-  return esp_flash_get_size(nullptr, &flash) == ESP_OK && p->address + p->size <= flash;
-}
 
 // Does the partition hold a LittleFS at all? Its superblock carries "littlefs" 8 bytes into block 0 or 1. Only picks
 // the words of the boot message when a mount fails: a first use, or a store that could not be read.
@@ -857,6 +853,65 @@ static void clearSmallStoreFile() {
   if (stuck) formatPartition(SEQ_PARTITION_SMALL);
 }
 
+// ── The large store's stamp ───────────────────────────────────────────────────
+// A random non-zero word kept twice: in NVS (SEQ_NVS_NS / SEQ_STAMP_KEY) and in a file beside the sequences on wcbfs.
+// Every clear of the sequence namespace takes the NVS copy with it - a factory reset, ?ERASE,NVS, and ?SEQ,CLEAR,ALL on
+// any firmware, the 7.1.2 release included (its nvsClear runs preferences.clear() too). That is the point. A board put
+// back on the 4 MB table (an older flasher, an IDE upload) or an OTA to firmware without wcbfs cannot see wcbfs, so a
+// clear made there reaches only spiffs and NVS, and both stamp seq_mig_done again. At the next boot on wcbfs, a file
+// stamp NVS no longer holds says the sequences were cleared since: the large file goes too, before the small store's
+// (the newer) moves in. A file with no stamp - written before stamps, or after a stamp write that failed - is adopted,
+// never cleared. A single ?SEQ,CLEAR,<key> made without wcbfs leaves NVS's copy, so it still does not reach wcbfs.
+static bool readStamp(uint32_t &stamp) {
+  stamp = 0;
+  const int fd = ::open(SEQ_STAMP_PATH, O_RDONLY);
+  if (fd < 0) return false;
+  const bool ok = ::read(fd, &stamp, sizeof(stamp)) == (ssize_t)sizeof(stamp);
+  ::close(fd);
+  return ok && stamp;
+}
+
+// Writes stamp (a new one when 0) to NVS first, then to the file: a reset between the two leaves a file without one,
+// which the next boot adopts. If NVS refuses it (a full settings store) the file's goes, so a later boot adopts the
+// large store instead of reading the missing NVS copy as a clear. The store must be mounted.
+static void stampLargeStore(uint32_t stamp) {
+  while (!stamp) stamp = esp_random();
+  preferences.begin(SEQ_NVS_NS, false);
+  const bool saved = preferences.getUInt(SEQ_STAMP_KEY, 0) == stamp ||
+                     preferences.putUInt(SEQ_STAMP_KEY, stamp) == sizeof(uint32_t);
+  preferences.end();
+  if (!saved) {
+    ::unlink(SEQ_STAMP_PATH);
+    bigStamp = 0;
+    return;
+  }
+  bigStamp = stamp;
+  uint32_t onFile = 0;
+  if (readStamp(onFile) && onFile == stamp) return;
+  const int fd = ::open(SEQ_STAMP_TMP_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  if (fd < 0) return;
+  const bool wrote = ::write(fd, &stamp, sizeof(stamp)) == (ssize_t)sizeof(stamp);
+  if (::close(fd) == 0 && wrote && ::rename(SEQ_STAMP_TMP_PATH, SEQ_STAMP_PATH) == 0) return;
+  ::unlink(SEQ_STAMP_TMP_PATH);
+}
+
+// Every boot on wcbfs: clears the large file when the stamps say the sequences were cleared without it, then makes sure
+// both stamps are written.
+static void checkLargeStoreStamp() {
+  uint32_t onFile = 0;
+  const bool stamped = readStamp(onFile);
+  preferences.begin(SEQ_NVS_NS, true);
+  const uint32_t inNvs = preferences.getUInt(SEQ_STAMP_KEY, 0);
+  preferences.end();
+  struct stat st;
+  if (stamped && onFile != inNvs && ::stat(SEQ_PATH, &st) == 0) {
+    ::unlink(SEQ_PATH);
+    Serial.println("[SEQ] The sequences were cleared since this board last ran on wcbfs (a factory reset, or "
+                   "?SEQ,CLEAR,ALL on firmware or a partition table without it): cleared its copy on wcbfs too.");
+  }
+  stampLargeStore(inNvs);
+}
+
 // Up to n bytes of fd into buf, short only at the end of the file. -1 on a read error.
 static ssize_t readFull(int fd, char *buf, size_t n) {
   size_t got = 0;
@@ -1190,27 +1245,23 @@ void seqStoreBegin() {
     return e;
   };
 
-  // The large store, when this board's table has wcbfs and its bootloader declares the flash wcbfs is in.
-  const esp_partition_t *big =
-      esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, SEQ_PARTITION_LARGE);
-  if (big) {
-    uint32_t flash = 0;
-    if (!partitionReachable(big, flash)) {
-      Serial.printf("[SEQ] The partition table has \"%s\" at 0x%06x, past the %u MB of flash this board's bootloader "
-                    "declares: the sequences stay in the 128 KB store. A full flash from the Wizard writes the matching "
-                    "bootloader.\n", SEQ_PARTITION_LARGE, (unsigned)big->address, (unsigned)(flash >> 20));
+  // The large store, when this board's table has wcbfs. Its flash is always readable here: the bootloader checks every
+  // row of the table against the flash size its own header declares - the size the app reads too, the core being built
+  // without CONFIG_SPI_FLASH_SIZE_OVERRIDE - and refuses the whole table at the first row past it ("partition 6
+  // invalid ... exceeds flash chip size", then "load partition table error!" and a reset, every boot). So the 8 MB
+  // table with a bootloader declaring 4 MB never reaches this code: it reset-loops. The Wizard writes this table only
+  // with a bootloader declaring 8 MB or more, and puts the matching one back on a board found with less (flasher.js).
+  if (esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, SEQ_PARTITION_LARGE)) {
+    seqPart = SEQ_PARTITION_LARGE;
+    const esp_err_t e = openStore("large sequence store on wcbfs");
+    if (e == ESP_OK) {
+      largeStore = true;
+      fileMax = SEQ_FILE_MAX_LARGE;
+      countMax = SEQ_COUNT_MAX_LARGE;
     } else {
-      seqPart = SEQ_PARTITION_LARGE;
-      const esp_err_t e = openStore("large sequence store on wcbfs");
-      if (e == ESP_OK) {
-        largeStore = true;
-        fileMax = SEQ_FILE_MAX_LARGE;
-        countMax = SEQ_COUNT_MAX_LARGE;
-      } else {
-        seqPart = SEQ_PARTITION_SMALL;
-        Serial.printf("[SEQ] The large sequence store (wcbfs) would not open (%s): the sequences stay in the 128 KB "
-                      "store this boot.\n", esp_err_to_name(e));
-      }
+      seqPart = SEQ_PARTITION_SMALL;
+      Serial.printf("[SEQ] The large sequence store (wcbfs) would not open (%s): the sequences stay in the 128 KB "
+                    "store this boot.\n", esp_err_to_name(e));
     }
   }
   if (!largeStore) {
@@ -1247,6 +1298,7 @@ void seqStoreBegin() {
     if (largeStore) clearSmallStoreFile();
   }
   if (largeStore) {
+    checkLargeStoreStamp();               // a clear made while the board ran without wcbfs reaches it now
     if (diedMountingOld) {                // a damaged 128 KB store crashed its mount beside wcbfs: never again
       formatPartition(SEQ_PARTITION_SMALL);
       Serial.println("[SEQ] The board crashed opening the 128 KB sequence store last boot: started it over. Anything "
@@ -1393,12 +1445,14 @@ int seqStoreClear() {
     // too. A format needs no mount, which is what may be failing.
     unmountLocked();
     if (!partitionMissing && formatPartition(SEQ_PARTITION_SMALL) != ESP_OK) rc = SEQ_E_IO;
-    const esp_partition_t *big =
-        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, SEQ_PARTITION_LARGE);
-    uint32_t flash = 0;
-    if (big && partitionReachable(big, flash) && formatPartition(SEQ_PARTITION_LARGE) != ESP_OK) rc = SEQ_E_IO;
+    if (esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, SEQ_PARTITION_LARGE) &&
+        formatPartition(SEQ_PARTITION_LARGE) != ESP_OK)
+      rc = SEQ_E_IO;
   }
   const int nrc = nvsClear();             // what a fallback boot or an older firmware left in NVS
+  // The clear took the large store's stamp from NVS with everything else; this board's own clear must not read as
+  // one made without wcbfs at the next boot (stampLargeStore).
+  if (onFile && largeStore && mountLocked() == SEQ_OK) stampLargeStore(bigStamp);
   return rc != SEQ_OK ? rc : nrc;
 }
 

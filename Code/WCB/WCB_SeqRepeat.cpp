@@ -21,6 +21,8 @@ struct Repeat {
   uint32_t nextAt = 0;     // millis() of the next pass
   String   until;          // the UNTIL condition, empty for none
   int      sourceID = 0;   // the ;R's source, which every pass runs as
+  unsigned need = 0;       // queue slots the body took at its last try (0: not known yet, or a timed body)
+  bool     waiting = false;   // a due pass is waiting for that much room
 };
 Repeat reps[SEQ_REPEAT_SLOTS];
 
@@ -39,18 +41,30 @@ Repeat *findRepeat(const String &key) {
   return nullptr;
 }
 
-// The lineage of the command being dispatched (seqCurPath, restored by loop()'s drain): does it hold h, and is its
-// root a running repeat's key - i.e. is this ;R inside a pass, or inside a sequence a pass called?
+// The lineage of the command being dispatched (seqCurPath, restored by loop()'s drain): does it hold h, and did it
+// begin at a repeat's pass - i.e. is this ;R inside a pass, or inside a sequence a pass called? The pass marks its
+// lineage (SeqPath::fromRepeat) rather than this asking whether its repeat is still running: a repeat's slot is freed
+// as its last pass is queued, before the drain runs that pass, and it can be stopped (;R<self>,STOP) earlier in the
+// same body or end before a ;t group of its pass fires. Read from the running repeats, any of those let ping's last
+// pass start pong, and the two then restarted each other for good.
 bool onLineage(uint32_t h) {
   for (uint8_t i = 0; i < seqCurPath.depth; i++)
     if (seqCurPath.key[i] == h) return true;
   return false;
 }
-const Repeat *rootRepeat() {
-  if (!seqCurPath.depth) return nullptr;
+bool inRepeatPass() { return seqCurPath.depth && seqCurPath.fromRepeat; }
+const Repeat *rootRepeat() {   // the repeat this pass belongs to, while it still runs (for the line it prints)
+  if (!inRepeatPass()) return nullptr;
   for (const Repeat &r : reps)
     if (r.used && r.hash == seqCurPath.key[0]) return &r;
   return nullptr;
+}
+
+// Queue room a due pass waits for: its whole body plus the reserve a nested ;C in it needs - but never more than an
+// idle queue has, or a body that fits an empty queue would wait for ever.
+unsigned roomWanted(const Repeat &r) {
+  const unsigned want = r.need + SEQ_QUEUE_RESERVE;
+  return want > COMMAND_QUEUE_SLOTS ? COMMAND_QUEUE_SLOTS : want;
 }
 
 bool parseCount(const String &s, uint32_t &out) {   // digits only, at most 9 of them
@@ -72,9 +86,14 @@ void listRepeats() {
     n++;
     int32_t dueIn = (int32_t)(r.nextAt - now);
     if (dueIn < 0) dueIn = 0;
-    Serial.printf("[REPEAT] '%s': every %lu ms, %lu of %lu passes run, the next in %ld ms%s%s\n", r.key,
-                  (unsigned long)r.everyMs, (unsigned long)r.done, (unsigned long)r.max, (long)dueIn,
-                  r.until.length() ? ", until " : "", r.until.c_str());
+    Serial.printf("[REPEAT] '%s': every %lu ms, %lu of %lu passes run, ", r.key, (unsigned long)r.everyMs,
+                  (unsigned long)r.done, (unsigned long)r.max);
+    if (r.waiting)
+      Serial.printf("the next waiting for %u free slots in the command queue (%u now)", roomWanted(r),
+                    commandQueueSpaces());
+    else
+      Serial.printf("the next in %ld ms", (long)dueIn);
+    Serial.printf("%s%s\n", r.until.length() ? ", until " : "", r.until.c_str());
   }
   if (!n) Serial.println("[REPEAT] No repeats running.");
 }
@@ -168,16 +187,20 @@ void seqRepeatCommand(const String &message, int sourceID) {
     return;
   }
 
-  // Two repeats that re-arm each other would never end: no sequence repeats itself, and a repeat's own sequence (or
-  // one it calls) starts none.
+  // Two repeats that re-arm each other would never end: no sequence repeats itself, and nothing a repeat's pass runs
+  // (its sequence, one it calls, a ;t group of either) starts one - even after that repeat has ended.
   const uint32_t h = seqKeyHash(key);
   if (onLineage(h)) {
     Serial.printf("[REPEAT] '%s' cannot repeat itself from inside its own run - not started.\n", key.c_str());
     return;
   }
-  if (const Repeat *root = rootRepeat()) {
-    Serial.printf("[REPEAT] '%s' is repeating, and a repeated sequence cannot start a repeat - '%s' not started.\n",
-                  root->key, key.c_str());
+  if (inRepeatPass()) {
+    if (const Repeat *root = rootRepeat())
+      Serial.printf("[REPEAT] '%s' is repeating, and a repeated sequence cannot start a repeat - '%s' not started.\n",
+                    root->key, key.c_str());
+    else
+      Serial.printf("[REPEAT] This ;R comes from a repeat's pass, and a repeated sequence cannot start a repeat - '%s' "
+                    "not started.\n", key.c_str());
     return;
   }
 
@@ -233,6 +256,8 @@ void seqRepeatCommand(const String &message, int sourceID) {
   r->done = 0;
   r->until = cond;
   r->sourceID = sourceID;
+  r->need = 0;
+  r->waiting = false;
   r->nextAt = millis();   // the first pass at the next service, this loop()
   Serial.printf("[REPEAT] '%s' %s: every %lu ms, at most %lu passes%s%s.\n", r->key, restart ? "restarted" : "started",
                 (unsigned long)everyMs, (unsigned long)maxPasses, cond.length() ? ", until " : "", cond.c_str());
@@ -251,12 +276,37 @@ void seqRepeatService() {
       endRepeat(r, why.c_str());
       continue;
     }
-    if (commandQueueSpaces() < SEQ_QUEUE_RESERVE) continue;   // a busy queue: this pass waits, and is not counted
-    seqCurPath.depth = 0;   // a top-level run with a fresh lineage (outside a dispatch it is 0 already: loop()'s drain)
-    if (!recallSequenceTop(String(r.key), r.sourceID)) {
+    // A busy queue: this pass waits, and is not counted. Room for the whole body, known from the last try - other work
+    // queued at this moment (another repeat's pass, a ;t group, a paste the serial task is still queuing) must not
+    // end a repeat whose body fits an idle queue.
+    if (commandQueueSpaces() < roomWanted(r)) {
+      r.waiting = true;
+      continue;
+    }
+    // A top-level run with a fresh lineage (outside a dispatch the depth is 0 already: loop()'s drain), marked as a
+    // pass so nothing it runs can start a repeat.
+    seqCurPath = SeqPath{};
+    seqCurPath.fromRepeat = true;
+    unsigned need = 0;
+    const SeqRecall got = recallSequenceTop(String(r.key), r.sourceID, &need);
+    seqCurPath = SeqPath{};
+    if (got == SEQ_RECALL_NOROOM) {
+      if (need > COMMAND_QUEUE_SLOTS) {   // it can never fit
+        Serial.printf("[REPEAT] '%s' has %u commands and the command queue holds %u. Split it with ;T, or into smaller "
+                      "sequences.\n", r.key, need, (unsigned)COMMAND_QUEUE_SLOTS);
+        endRepeat(r, "its sequence is too big for the command queue");
+      } else {
+        r.need = need;
+        r.waiting = true;
+      }
+      continue;
+    }
+    if (got != SEQ_RECALL_RAN) {
       endRepeat(r, "a pass did not run (the line above says why)");
       continue;
     }
+    r.need = need;
+    r.waiting = false;
     r.done++;
     if (--r.left == 0) {
       endRepeat(r, "its most passes");

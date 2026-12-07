@@ -12,7 +12,9 @@
 //  the point: IF is decided when a chain is read (docs/VARIABLES_DESIGN.md §3), so
 //  only a fresh run sees the variables as they are NOW. The first pass runs at
 //  once, then one every <ms>. UNTIL is checked before each pass, with the same
-//  evaluator and syntax as IF; when it holds, the repeat ends. <max> is required,
+//  evaluator and syntax as IF (the right side an integer, or true/false as ;V reads
+//  them); when it holds, the repeat ends. A malformed one is refused at the start,
+//  where IF only skips its command. <max> is required,
 //  so nothing repeats for ever. A repeat runs on the board that got the command:
 //  unlike ;C it never fans out (route it with ;W<n>, to start one elsewhere).
 //
@@ -23,16 +25,24 @@
 //  their own, served by seqRepeatService() in loop().
 //
 //  Rules, all enforced here:
-//   - A repeat's sequence cannot start or restart a repeat (its lineage's root is a
-//     running repeat), and no sequence can repeat itself (its key on the lineage):
-//     either would let two repeats re-arm each other for ever. STOP is allowed.
+//   - Nothing a pass runs can start or restart a repeat - its sequence, one it
+//     calls, a ;t group of either - and no sequence can repeat itself (its key on
+//     the lineage): either would let two repeats re-arm each other for ever. The
+//     pass marks its lineage (SeqPath::fromRepeat), so this holds after the repeat
+//     has ended too: in its last pass, after a ;R<self>,STOP, in a late ;t group.
+//     STOP is allowed.
 //   - Starting a key that is repeating restarts it (a second press of "retract").
 //   - Held while the radio is on another channel (CLAUDE.md rule 18: loop() skips
 //     the service) and while a restart is pending (rule 11: the queue must go quiet).
 //     A held or late pass is not made up: the next one is <ms> after it runs.
-//   - A pass waits while the command queue has fewer than SEQ_QUEUE_RESERVE slots
-//     free. A pass that does not run (the sequence is gone, or too big for the
-//     queue) ends the repeat, and says so.
+//   - A due pass waits until the command queue has room for its whole body (as
+//     counted at its last try) plus SEQ_QUEUE_RESERVE, capped at the queue's
+//     length. It is not counted while it waits, and `;R` lists it as waiting. A
+//     pass that cannot run (the sequence is gone, or longer than the whole queue)
+//     ends the repeat, and says so.
+//   - Ends at <max> as its last pass is queued: UNTIL is not checked after that.
+//   - ?STOP does not end a repeat (it stops the timer chain); ;R<key>,STOP does not
+//     stop a chain a pass started. Stopping a timed repeat at once takes both.
 //   - RAM only: a reboot ends every repeat. Loop task only.
 // ════════════════════════════════════════════════════════════════════════════
 #include <Arduino.h>

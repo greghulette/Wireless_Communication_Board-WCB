@@ -168,25 +168,40 @@ bool chainHasTimerToken(const String &data);
 // migration flag. A user key by either name corrupted the list (SAVE), orphaned every sequence or re-armed the
 // migration (CLEAR), or ran the list as a command (recall), so all three refuse them (WCB coverage re-scan #14).
 // Sequences live in a file now (WCB_SeqStore.h), but its NVS fallback and every older firmware keep that layout, and
-// seq_mig_done is also the marker a factory reset clears - so both names stay reserved.
-inline bool seqKeyReserved(const String &key) { return key == "key_list" || key == "seq_mig_done"; }
+// seq_mig_done is also the marker a factory reset clears - so both names stay reserved. seq_big_gen is the large
+// store's stamp in that namespace (stampLargeStore, WCB_SeqStore.cpp): a fallback boot's sequence by that name would
+// write over it.
+inline bool seqKeyReserved(const String &key) {
+  return key == "key_list" || key == "seq_mig_done" || key == "seq_big_gen";
+}
 
 // Sequence recall lineage - the cycle guard's call stack (recallStoredCommand, WCB.ino). Each queued command
 // carries the keys whose expansion produced it (FNV-1a 32 of the EXACT key, outermost first), so a recall is
 // refused only when its key is on its OWN lineage (A->A, A->B->A), never because a sibling call to the same
 // sub-sequence ran earlier (tracker #47). depth is the nesting depth; SEQ_MAX_NESTING caps it.
+// fromRepeat: the lineage began at a repeat's pass (;R, WCB_SeqRepeat.cpp), so nothing it runs may start a repeat. It
+// rides with the lineage (the queue item, the timer chain) and outlives the repeat: a ;R in the last pass, or in a ;t
+// group that fires after its repeat ended, is still refused. Meaningful only while depth > 0.
 #define SEQ_MAX_NESTING 8
-struct SeqPath { uint8_t depth; uint32_t key[SEQ_MAX_NESTING]; };
+struct SeqPath { uint8_t depth; bool fromRepeat; uint32_t key[SEQ_MAX_NESTING]; };
 extern SeqPath seqCurPath;                // WCB.ino - LOOP TASK ONLY
 bool     seqOnLoopTask();                 // WCB.ino - true on the Arduino loop task (setup()/loop())
 uint32_t seqKeyHash(const String &key);   // WCB_Storage.cpp
 // Free commandQueue slots right now (WCB.ino). A NESTED expansion must leave SEQ_QUEUE_RESERVE of them free for
 // console/mesh commands, or recallCommandSlot refuses it whole (see there).
 unsigned commandQueueSpaces();
+#define COMMAND_QUEUE_SLOTS 200   // the command queue's length (WCB.ino setup())
 #define SEQ_QUEUE_RESERVE 16
 
+// What recallSequenceTop did. SEQ_RECALL_NOROOM comes back only to a caller that asked for the body's size (need): a
+// top-level body the command queue cannot take whole right now, refused WITHOUT a line - that caller (a repeat's pass)
+// waits for room and says why itself. Every other caller gets SEQ_RECALL_FAILED and the line, as before.
+enum SeqRecall : uint8_t { SEQ_RECALL_RAN, SEQ_RECALL_FAILED, SEQ_RECALL_NOROOM };
+
 void recallCommandSlot(const String &key, int sourceID);
-bool recallSequenceTop(const String &key, int sourceID);   // the same; true when the body was queued (or timed)
+// The same, saying what it did. need, when given, gets the queue slots the body takes (0 for a timed body, which goes
+// to the timer engine a group at a time).
+SeqRecall recallSequenceTop(const String &key, int sourceID, unsigned *need = nullptr);
 // void loadStoredCommandsFromPreferences();
 bool saveStoredCommandsToPreferences(const String &message);   // true when stored
 // The same from "<key>,<value>" characters, the value read in place: ?SEQ,SAVE's path (handleSingleCommand), so a

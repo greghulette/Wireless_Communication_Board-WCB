@@ -241,6 +241,21 @@ test('analyze: a repeat the board would refuse is an error, one of a missing seq
   const timed = run([ev(0, ';Rsub,400,20', { id: 1 }), ev(100, ';M13', { id: 2 })]).find(w => /delays of its own/.test(w.text));
   assert.ok(timed && timed.level === 'warn' && /its steps after that never run/.test(timed.text));
   assert.ok(!run([ev(0, ';Rflat,400,20', { id: 1 }), ev(100, ';M13', { id: 2 })]).some(w => /delays of its own/.test(w.text)));
+  // A malformed UNTIL: the board refuses the repeat at its start.
+  assert.ok(/malformed UNTIL condition \("lift==1" compares with "=1"/.test(errors(';Rflat,400,20,UNTIL,lift==1')[0]));
+  assert.deepStrictEqual(errors(';Rflat,400,20,UNTIL,lift=true'), []);
+});
+
+test('conditions read as the board reads them (evaluateIfCondition, WCB_Variables.cpp): the value an int32 or true/false, the operator the first one found, AND/OR between terms; a malformed IF is an error, since the board skips its step', () => {
+  for (const ok of ['a=1', 'a!=1', 'x>-5', 'x<=+7', 'lift=TRUE', 'lift=false', 'a=1,AND,b>2', 'a=1,,OR,b<=3', 'x=-2147483648'])
+    assert.strictEqual(SB.sbCondProblem(ok), '', ok);
+  for (const [bad, why] of [['lift==1', /"=1"/], ['lift=', /nothing/], ['lift=on', /"on"/], ['x=2147483648', /not a number/],
+                            ['lift', /no operator/], ['=1', /names no variable/], ['a=1,b=2', /no AND or OR/],
+                            ['a=1,AND', /ends in AND/], ['OR,a=1', /OR is misplaced/], ['', /empty/]])
+    assert.ok(why.test(SB.sbCondProblem(bad)), `${bad}: ${SB.sbCondProblem(bad)}`);
+  const errs = SB.sbAnalyze({ events: [ev(0, ';M11', { id: 1, conds: ['lift==1'] })], markers: [] }, { value: '' })
+    .filter(w => w.level === 'error').map(w => w.text);
+  assert.ok(errs.some(t => /IF condition lift==1 .* is malformed/.test(t)), errs.join(' | '));
 });
 
 test('analyze: the delimiter, a delay or an IF as a command, value verbs in a timed chain, length', () => {

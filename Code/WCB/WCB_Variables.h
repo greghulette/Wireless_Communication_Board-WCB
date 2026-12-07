@@ -12,8 +12,10 @@
 //     ;VP,<name>,<...same verbs...>                        persistent — saved to NVS
 //   Manage (config):       ?VAR,LIST | ?VAR,GET,<name> | ?VAR,SET,<name>,<v> (persistent)
 //                          | ?VAR,CLEAR,<name|ALL>
-//   Conditional (runtime): IF,<name><op><int>[,AND|OR,<name><op><int> ...]
+//   Conditional (runtime): IF,<name><op><v>[,AND|OR,<name><op><v> ...]
 //                          op = =  !=  <  >  <=  >=   (gates the next ^ command)
+//                          v  = an integer, or true/false (1/0). Anything else is
+//                               malformed, and a malformed IF skips its command.
 //
 //   - signed 32-bit int values; "boolean" is just 0 / non-zero.
 //   - names 1-15 chars, case-sensitive, [A-Za-z0-9_] only.

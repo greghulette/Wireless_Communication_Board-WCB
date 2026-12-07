@@ -112,10 +112,14 @@ test('wizard.flasher_fake_helpers the flasher: a detected chip overrides the HW 
   expect(page.wizErrors).toEqual([]);
 });
 
+// A bootloader's first four bytes: the image magic, then byte 3's high nibble declares the flash (2 = 4 MB, 3 = 8 MB).
+const BOOT4 = [0xE9, 3, 2, 0x2F];
+const BOOT8 = [0xE9, 3, 2, 0x3F];
+
 test('wizard.flasher_fake_8mb_table the 8 MB partition table (the large sequence store on wcbfs) goes only to a chip measured at 8 MB or more, with a bootloader declaring it - the classic ESP32 its _boot_8MB, the S3 its size-matched one; a 4 MB chip keeps min_spiffs; an Update FW of a board still on min_spiffs escalates once to the 8 MB set; and when the size cannot be measured a board already on the 8 MB table keeps it while one on min_spiffs stays there', async ({ page }) => {
   await setup(page, FIRST8);
   const P8 = (k) => [...image(k, FIRST8)];
-  const programmed = { 0x1000: [0xE9, 0, 0, 0] };
+  const programmed = { 0x1000: BOOT8 };
 
   // Blank boards: the table follows the measured flash.
   let r = await flash(page, { chip: 'ESP32-D0WD-V3', flashKB: 8192 }, 24);
@@ -146,10 +150,48 @@ test('wizard.flasher_fake_8mb_table the 8 MB partition table (the large sequence
                   { appOnly: true });
   expect(hex(r.writes)).toEqual(['0xe000:FF', '0x10000:A1']);
   // An S3 has no bootloader to write without a size, but its app still updates on the table it has.
-  r = await flash(page, { chip: 'ESP32-S3', flash: { 0x0: [0xE9, 0, 0, 0], 0x8000: P8('ESP32S3_part_8MB') } }, 32,
+  r = await flash(page, { chip: 'ESP32-S3', flash: { 0x0: BOOT8, 0x8000: P8('ESP32S3_part_8MB') } }, 32,
                   { appOnly: true });
   expect(r.logs.join('\n')).toContain('already has the 8 MB partition table - keeping it');
   expect(hex(r.writes)).toEqual(['0xe000:FF', '0x10000:A3']);
+  expect(page.wizErrors).toEqual([]);
+});
+
+test('wizard.flasher_fake_8mb_mismatch a board on the 8 MB table whose bootloader declares 4 MB (it reset-loops: the bootloader refuses the table) gets the matching bootloader with its app on every path that keeps NVS - the classic ESP32 its _boot_8MB even when the size cannot be measured, the S3 its size-matched one, and an S3 of unknown size is refused rather than left looping; and a listed 8 MB file that fails to download drops the run to app-only instead of writing min_spiffs over the 8 MB table', async ({ page }) => {
+  await setup(page, FIRST8);
+  const P8 = (k) => [...image(k, FIRST8)];
+  const classic8 = (boot) => ({ 0x1000: boot, 0x8000: P8('ESP32_part_8MB') });
+  const s3on8 = (boot) => ({ 0x0: boot, 0x8000: P8('ESP32S3_part_8MB') });
+
+  // Update FW and the auto-detect path: the table matches, so the app alone was written and the board kept looping.
+  let r = await flash(page, { chip: 'ESP32-D0WD-V3', flashKB: 8192, flash: classic8(BOOT4) }, 24, { appOnly: true });
+  expect(r.logs.join('\n')).toContain('The bootloader declares 4 MB of flash and the 8 MB partition table needs 8');
+  expect(hex(r.writes)).toEqual(['0x1000:C8', '0x8000:B8', '0xe000:FF', '0x10000:A1']);
+  r = await flash(page, { chip: 'ESP32-D0WD-V3', flashKB: 8192, flash: classic8(BOOT4) }, 24);
+  expect(hex(r.writes)).toEqual(['0x1000:C8', '0x8000:B8', '0xe000:FF', '0x10000:A1']);
+  // Size unknown: the board's own table decides, and the classic 8 MB bootloader goes with it.
+  r = await flash(page, { chip: 'ESP32-D0WD-V3', flash: classic8(BOOT4) }, 24, { appOnly: true });
+  expect(hex(r.writes)).toEqual(['0x1000:C8', '0x8000:B8', '0xe000:FF', '0x10000:A1']);
+  // A bootloader that declares 8 MB already: app only, as before.
+  r = await flash(page, { chip: 'ESP32-D0WD-V3', flashKB: 8192, flash: classic8(BOOT8) }, 24, { appOnly: true });
+  expect(hex(r.writes)).toEqual(['0xe000:FF', '0x10000:A1']);
+  // The S3: its size-matched bootloader; with no size there is none to write, and the flash stops and says so.
+  r = await flash(page, { chip: 'ESP32-S3', flashKB: 16384, flash: s3on8(BOOT4) }, 32, { appOnly: true });
+  expect(hex(r.writes)).toEqual(['0x0:D6', '0x8000:B9', '0xe000:FF', '0x10000:A3']);
+  r = await flash(page, { chip: 'ESP32-S3', flash: s3on8(BOOT4) }, 32, { appOnly: true });
+  expect([r.error, r.writes]).toEqual([expect.stringContaining('Cannot determine flash size'), []]);
+
+  // A listed 8 MB file that will not download: app only, the 8 MB table left as it is - not min_spiffs over it.
+  await page.route('https://fake.invalid/**_part_8MB.bin', (route) => route.fulfill({ status: 502, body: 'bad gateway' }));
+  r = await flash(page, { chip: 'ESP32-D0WD-V3', flashKB: 8192, flash: classic8(BOOT8) }, 24, { appOnly: true });
+  expect(r.logs.join('\n')).toContain('Could not fetch bootloader/partition files');
+  expect(r.logs.join('\n')).not.toContain('No 8 MB partition table in this build');
+  expect(hex(r.writes)).toEqual(['0xe000:FF', '0x10000:A1']);
+  r = await flash(page, { chip: 'ESP32-S3', flashKB: 8192, flash: s3on8(BOOT8) }, 32, { appOnly: true });
+  expect(hex(r.writes)).toEqual(['0xe000:FF', '0x10000:A3']);
+  // ... and a board that needs a full flash is refused rather than given one without its table.
+  r = await flash(page, { chip: 'ESP32-D0WD-V3', flashKB: 8192 }, 24);
+  expect([r.error, r.writes]).toEqual([expect.stringContaining('A full flash is required'), []]);
   expect(page.wizErrors).toEqual([]);
 });
 

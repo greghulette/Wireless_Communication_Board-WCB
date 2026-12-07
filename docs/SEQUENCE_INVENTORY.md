@@ -412,10 +412,11 @@ found and never reaches the store; on the NVS fallback, erasing by such a name s
 from `key_list`, where firmware before d83042e could list a key it had failed to store. The MP3 and DFPlayer
 `ONERR` callback key is held to the same 15 characters.
 
-**Two names are reserved.** `key_list` and `seq_mig_done` are the NVS layout's own records, kept
+**Three names are reserved.** `key_list` and `seq_mig_done` are the NVS layout's own records, kept
 in the `stored_cmds` namespace beside the sequences it holds (§3d: the fallback, and every
-firmware before the store). `?SEQ,SAVE`, `?SEQ,CLEAR`, `?SEQ,GET` and a `;C` / `;SEQ` recall
-refuse both (`seqKeyReserved`, `WCB_Storage.h`), a recall before its mesh fan-out; `GET` answers
+firmware before the store), and `seq_big_gen` is the large store's stamp there (§3d). `?SEQ,SAVE`,
+`?SEQ,CLEAR`, `?SEQ,GET` and a `;C` / `;SEQ` recall refuse all three (`seqKeyReserved`,
+`WCB_Storage.h`), a recall before its mesh fan-out; `GET` answers
 `NOTFOUND`. In that layout a save by either name corrupted the list or the migration flag, a clear
 unlisted every sequence or re-armed the legacy migration, and a recall ran the name list as
 broadcast text. `?NVS` shows what `stored_cmds` holds (HIL `seq.get_internal_keys`,
@@ -473,7 +474,7 @@ answers "did *my* inventory change", not "do two boards match".
 **In a file of their own, not NVS** (`WCB_SeqStore.{h,cpp}`). The sequences are the lines of
 `/seqs` - `<key>,<value>`, one per line, in save order - in a LittleFS on a data partition
 nothing else on a WCB uses. NVS keeps one entry for them, the `stored_cmds/seq_mig_done`
-marker.
+marker, and on the large store a second, its stamp `seq_big_gen` (below).
 
 **Two partitions, one store.** Which one a board uses depends on the partition table it was
 flashed with:
@@ -487,13 +488,17 @@ flashed with:
   (`Wizard/flasher.js` Step 3a-2). Every revision in `PCB/` has 8 MB: V2.4's
   ESP32-PICO-MINI-02-N8R2, V3.1/V3.2's ESP32-S3 N8R2.
 
-A boot uses `wcbfs` when the table has it and the bootloader declares the flash it sits in. The
-app reads only as much flash as its bootloader's header declares: the core is built without
-`CONFIG_SPI_FLASH_SIZE_OVERRIDE`, so `esp_flash_get_size` is the header's size, not the chip's.
-So the 8 MB table always goes with a bootloader declaring 8 MB or more: the classic ESP32's
-`_ESP32_boot_8MB.bin`, made by `Code/bin/make_8mb_artifacts.py`, or the S3's size-matched
-custom one. Without one, the board prints `[SEQ] The partition table has "wcbfs" at 0x400000,
-past the <n> MB of flash this board's bootloader declares: ...` and keeps the small store. A
+A boot uses `wcbfs` whenever the table has it. **The 8 MB table only boots with a bootloader
+declaring 8 MB or more**: the classic ESP32's `_ESP32_boot_8MB.bin`, made by
+`Code/bin/make_8mb_artifacts.py`, or the S3's size-matched custom one. The bootloader checks every
+row of the table against the flash size in its own header and refuses the whole table at the
+first row past it - `partition 6 invalid - offset 0x400000 size 0x400000 exceeds flash chip size
+0x400000`, `load partition table error!`, a reset - every boot, so the app never runs and there is
+nothing for it to fall back from (ESP-IDF `bootloader_support/src/flash_partitions.c`, at the
+8410210c9a the classic bootloaders name; the strings are in our `_ESP32_boot*.bin`). The app reads
+the same header size (the core is built without `CONFIG_SPI_FLASH_SIZE_OVERRIDE`), so a board that
+runs can always read `wcbfs`. The Wizard writes the table only with such a bootloader, and puts one
+back on a board it finds looping that way (`Wizard/flasher.js` Step 3b-2, the end of this section). A
 `wcbfs` that will not open falls back to the small store for that boot, and says why.
 
 | Limit | Small store (`spiffs`) | Large store (`wcbfs`) | Why |
@@ -567,6 +572,24 @@ store): `[SEQ] The settings store was erased since these sequences were saved (a
 reset): cleared them too.` The marker is written at every boot that lacks it
 (`migrateOldStoredCommands`), so only a wipe removes it.
 
+**A clear made without `wcbfs` reaches it at the next boot there** (`checkLargeStoreStamp`). A
+board put back on the min_spiffs table, or an OTA to firmware without `wcbfs` (the 7.1.2
+release), cannot see `wcbfs`, so a `?SEQ,CLEAR,ALL` or a factory reset there reaches only `spiffs`
+and NVS - and both write `seq_mig_done` back (the clear at once, the reset at its next boot), so
+the marker cannot say it happened. The large store therefore keeps a stamp of its own: a random
+word in NVS (`stored_cmds/seq_big_gen`) and in a file beside the sequences (`/seqstamp`). Every
+clear of that namespace takes the NVS copy - a factory reset, `?ERASE,NVS`, and `?SEQ,CLEAR,ALL`
+on any firmware, 7.1.2's included (its `nvsClear` runs `preferences.clear()` too). A boot on
+`wcbfs` that finds the file's stamp and not the same one in NVS clears the large file before the
+small store's (the newer) moves in: `[SEQ] The sequences were cleared since this board last ran
+on wcbfs (...): cleared its copy on wcbfs too.` A `wcbfs` without a stamp file is adopted, never
+cleared - one from before stamps, or after a write that failed: the NVS copy goes first, and when
+NVS refuses it (a full settings store) the file's is removed, so a missing NVS copy is never
+misread as a clear. The board's own `?SEQ,CLEAR,ALL` on `wcbfs` writes the stamp back after
+clearing NVS. **A single `?SEQ,CLEAR,<key>` made without `wcbfs` does not reach it**: NVS keeps
+the stamp, and the merge below only adds or replaces. A key deleted there that `wcbfs` also holds
+comes back with its older value.
+
 **The NVS fallback.** A boot that cannot mount the partition runs the store on the old NVS
 layout (`key_list` plus one string per key) for that boot, and says why:
 `[SEQ] Stored sequences are kept in the settings store this boot: <why>`. The reasons: no
@@ -618,7 +641,20 @@ is still there, and what the older firmware saved in NVS moves in beside it. **G
 min_spiffs table** (an older Wizard's or Intellex's full flash, which writes `_part.bin`, or an
 Arduino IDE upload) leaves the board on an empty small store: its sequences are on `wcbfs`, which
 no table then names. Restore them from a backup, or flash the 8 MB table again: `wcbfs` is still
-there, and what was saved on the small store meanwhile is merged in, newer.
+there, and what was saved on the small store meanwhile is merged in, newer (a clear-all or factory
+reset made meanwhile clears `wcbfs` first; a single delete does not, above). **An OTA to firmware
+without `wcbfs`** on the 8 MB table does the same: that firmware reads only `spiffs`, which the
+move emptied. A failed download of the 8 MB set never causes this: when the listing names
+`_part_8MB.bin` (or, on a classic ESP32, `_ESP32_boot_8MB.bin`) and it does not arrive, the run is
+app-only and the table is left as it is, the same as for a failed `_part.bin`.
+
+**A board the Wizard finds reset-looping** on the 8 MB table behind a bootloader declaring less
+(another flasher, a hand flash of `_part_8MB.bin` beside the stock 4 MB `_ESP32_boot.bin`, an IDE
+build at `FlashSize=4M` with this table copied in) gets the matching bootloader with its app,
+settings kept: Step 3b-2 reads byte 3 of the bootloader's header whenever the 8 MB table is the
+one being kept or written. An S3 whose flash size cannot be measured has no size-matched
+bootloader to write, and the flash is refused, saying so. A plain IDE upload writes its own
+menu's table and bootloader together, so it never makes this pair.
 
 ## 3c. Running sequences: nested recall and the cycle guard
 
@@ -630,8 +666,9 @@ own commands therefore run before the bodies it calls: `;CBEEP^;S1x` prints `x` 
 **Each queued command carries its lineage**: the keys whose expansion produced it, outermost
 first. `CommandQueueItem::seqDepth` counts them, and the entries themselves are FNV-1a 32
 hashes of the exact key bytes (`seqKeyHash()`), stored in front of the command text in the
-same allocation. The `loop()` drain restores an item's lineage into `seqCurPath` before
-dispatching it. `recallStoredCommand()` then:
+same allocation. `CommandQueueItem::seqRepeat` carries one more bit of it, `SeqPath::fromRepeat`:
+the lineage began at a repeat's pass (§3e). The `loop()` drain restores an item's lineage into
+`seqCurPath` before dispatching it. `recallStoredCommand()` then:
 
 - refuses a key already on that lineage: `Sequence '<key>' recalls itself (directly or in a loop) — refusing to expand it again. Break the cycle in the stored sequence.`
 - refuses at depth 8 (`SEQ_MAX_NESTING`): `Sequence nesting deeper than 8 — refusing to expand '<key>'.`
@@ -712,9 +749,12 @@ replaced by it.
 - The first pass runs at once, then one every `<ms>` (100 ms to 30 minutes). `<max>` (1-10,000)
   is required, so nothing repeats for ever: `[REPEAT] '<key>' ended after <n> pass(es): its most
   passes.`
-- `UNTIL` takes `IF`'s syntax (`a=1`, `a>=3,AND,b=0`; `evaluateIfCondition`) and is checked before
-  every pass, the first included: once it holds the repeat ends, with `... UNTIL <cond> holds.` A
-  malformed condition is refused at the start (the `bool &bad` overload), not run to `<max>`.
+- `UNTIL` takes `IF`'s syntax (`a=1`, `a>=3,AND,b=0`, `lift=true`; `evaluateIfCondition`) and is
+  checked before every pass, the first included: once it holds the repeat ends, with `... UNTIL
+  <cond> holds.` A malformed condition is refused at the start (the `bool &bad` overload), not run
+  to `<max>` - a right side that is not an integer or `true`/`false` included, so `lift==1` is
+  refused rather than testing `lift == 0` ([VARIABLES_DESIGN.md](VARIABLES_DESIGN.md) §2). It is not
+  checked after the last pass: the repeat ends as that pass is queued.
 - A repeat runs on the board that got the command. Unlike `;C` it never fans out; `;W<n>,;R…`
   starts one on board n.
 - Starting a key that is repeating restarts it, with the new interval and count. A second press of
@@ -728,19 +768,40 @@ passes`), and two lineage rules that stop repeats from re-arming each other for 
 
 - a sequence cannot repeat itself from inside its own run: the key is on the dispatching
   command's lineage;
-- a repeated sequence, or anything it calls, cannot start a repeat: the lineage's root is a
-  running repeat's key. `,STOP` is allowed from anywhere, a repeat's own sequence included.
+- nothing a pass runs - the repeated sequence, anything it calls, a `;t` group of either - can
+  start a repeat. The pass marks its lineage (`SeqPath::fromRepeat`, carried by the queue item and
+  the timer chain like the keys), and the mark outlives the repeat. Asking instead whether the
+  lineage's root was a running repeat let one through whenever the repeat had already ended: in
+  its last pass (the slot is freed as the pass is queued, before the drain runs it), after a
+  `;R<self>,STOP` earlier in the same body, and in a `;t` group firing after the end. Two sequences
+  `;R`-ing each other then restarted each other for good, and at `<max>` 1 swapped on every
+  `loop()` (Travis's review of the branch). `,STOP` is allowed from anywhere, a repeat's own
+  sequence included.
+
+The rules hold on one board. Two boards whose sequences start repeats on each other with `;W<n>`
+can still re-arm each other, as two `;C`s across boards can recall each other: a command arriving
+from the mesh starts a new lineage.
 
 **While it runs.** Passes are held while channel sync has the radio away (CLAUDE.md rule 18:
 `loop()` skips `seqRepeatService()`), and while a restart is pending (`rebootPending`,
 `pwmRebootPending`, `restartImminent`), so the queue can go quiet (rule 11). A held or late pass is
-not made up: the next one is `<ms>` after it runs. A pass waits while the command queue has fewer
-than `SEQ_QUEUE_RESERVE` free slots. A pass that does not run ends the repeat and says so: the
-sequence was deleted, or its body cannot fit the queue (the top-level rule above). Each pass mounts
-the sequence store to read the body (about 12 ms, more for every `;C` the body makes), which is
-why the interval stops at 100 ms. A repeated sequence that holds `;t` starts a timed chain each
-pass, and that replaces whatever chain is running then; the start line says so. Pace a repeat
-with `<ms>`, not with delays inside it.
+not made up: the next one is `<ms>` after it runs. **A due pass waits for room in the command
+queue** for its whole body - its token count, learnt at its last try, plus `SEQ_QUEUE_RESERVE`,
+capped at the queue's `COMMAND_QUEUE_SLOTS` (200) so a body that fits an idle queue always runs in
+the end. It is not counted while it waits, and `;R` lists it as `waiting for <n> free slots`.
+`recallSequenceTop(key, src, &need)` answers `SEQ_RECALL_NOROOM` to it, without the line it prints
+for a `;C`. Ending the repeat there instead let other work queued at that moment - another repeat's
+pass, a `;t` group that fired just before, a paste the serial task was still queuing - end for good
+a repeat whose body fit. A pass that cannot run ends the repeat and says so: the sequence was
+deleted, or its body is longer than the whole queue (`[REPEAT] '<key>' has <n> commands and the
+command queue holds 200. Split it ...`). Each pass mounts the sequence store to read the body
+(about 12 ms, more for every `;C` the body makes), which is why the interval stops at 100 ms. A
+repeated sequence that holds `;t` starts a timed chain each pass, and that replaces whatever chain
+is running then; the start line says so. Pace a repeat with `<ms>`, not with delays inside it.
+
+**Stopping.** `;R<key>,STOP` and `;R,STOP` end repeats; they do not stop a timed chain a pass
+started. `?STOP` stops the timed chain (`stopTimerSequence`) and does not end a repeat, whose next
+pass would start a new chain. Stopping a timed repeat at once takes both; `?SEQ ?` says so.
 
 The Wizard's sequence builder reads `;R` as a step in the Sequences lane, and flags what the
 board would refuse ([SEQUENCE_BUILDER.md](SEQUENCE_BUILDER.md) §2). The command library offers
@@ -894,6 +955,7 @@ Full worked example: `WCBClient/examples/SequenceInventory`.
 
 | Date | Change | Commit |
 |---|---|---|
+| 2026-12-06 | From Travis's review of the branch. §3e: a pass marks its lineage (`SeqPath::fromRepeat`), so nothing it runs starts a repeat even after the repeat ended (its last pass, after `;R<self>,STOP`, a late `;t` group); a due pass waits for room for its whole body (`SEQ_RECALL_NOROOM`) and ends the repeat only when the body is longer than the queue; `UNTIL`'s right side must be an integer or `true`/`false`; `?STOP` and `;R,STOP` each stop only their own half. §3d: the 8 MB table with a bootloader declaring 4 MB reset-loops in the bootloader (the app-side fallback described before could never run, and is gone); the Wizard writes the matching bootloader on such a board, and a failed download of a listed 8 MB file is app-only instead of min_spiffs over the 8 MB table; the large store's stamp (`seq_big_gen`, `/seqstamp`) carries a clear-all or factory reset made without `wcbfs` into it. Not bench-run. | (branch `storage-8mb`) |
 | 2026-12-06 | New §3e: `;R<key>,<ms>,<max>[,UNTIL,<cond>]` repeats a stored sequence, each pass a fresh top-level run so its IFs see current variables (Travis's poll-until-done, pasted 20 times). 4 slots, served from `loop()`, held while the radio is away or a restart pending; a repeated sequence starts no repeat, and none repeats itself. `recallCommandSlot`'s body is now `recallSequenceTop`, which says whether it queued the body. Branch `storage-8mb`, not bench-run. | (branch `storage-8mb`) |
 | 2026-12-06 | §3d: two stores. A board the Wizard flashes with the 8 MB table (`Code/bin/partitions_8MB.csv`, written only on a chip measured at 8 MB or more, with a bootloader declaring it) keeps its sequences on `wcbfs`, 4 MB at 0x400000: 122,880 bytes and at most 1,000 sequences, both caps set by the config pull's 64 parts. Every other board keeps the 32 KB store on `spiffs`. The first boot on `wcbfs` moves the small store in; a small-store file found beside it later is newer and merged in. `?NVS` and the boot line name the store and its caps, and `?VERSION` adds a `Sequence store:` line the Wizard's pager reads. Branch `storage-8mb`, not bench-run. | (branch `storage-8mb`) |
 | 2026-10-23 | §3a: a value longer than one reply comes in parts (`SEQVAL_PART_REQ` 31, `SEQVAL_PART` 34, `WCB_ResultWire.h`, shared with `WCB_Client` 1.20.0; [MGMT_RELAY.md](MGMT_RELAY.md) §10), joined by the requester and delivered once; `TOOBIG` only to a requester that cannot take parts. The SEQVAL dedup is on (requester, key, part), an old request counting as part 0. HIL `inv.seqget_parts`, `inv.push_long_sequence`; `inv.seqget_largest` expects the value whole past one reply. | — |

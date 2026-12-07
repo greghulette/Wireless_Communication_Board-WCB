@@ -385,7 +385,30 @@ void processVarConfig(const String &args) {
 }
 
 // ---- IF evaluator -------------------------------------------------------
-// One condition: "<name><op><int>", op = =  !=  <  >  <=  >=
+// The right side of a condition: an integer (an optional sign, then 1-10 digits, within int32), or TRUE / FALSE in any
+// case, which ;V stores as 1 and 0. Anything else is malformed. It used to go through toInt(), which reads what it
+// cannot parse as 0: UNTIL,lift==1 tested lift == 0 (the first = is the operator, "=1" read as 0), and so did lift=true,
+// though ;V,lift,true stores 1.
+static bool parseConditionValue(const String &s, int32_t &out) {
+  String u = s; u.toUpperCase();
+  if (u == "TRUE")  { out = 1; return true; }
+  if (u == "FALSE") { out = 0; return true; }
+  unsigned i = 0;
+  bool neg = false;
+  if (i < s.length() && (s[i] == '+' || s[i] == '-')) neg = s[i++] == '-';
+  if (i == s.length() || s.length() - i > 10) return false;
+  int64_t v = 0;
+  for (; i < s.length(); i++) {
+    if (!isDigit((unsigned char)s[i])) return false;
+    v = v * 10 + (s[i] - '0');
+  }
+  if (neg) v = -v;
+  if (v < INT32_MIN || v > INT32_MAX) return false;
+  out = (int32_t)v;
+  return true;
+}
+
+// One condition: "<name><op><value>", op = =  !=  <  >  <=  >=, value as parseConditionValue reads it.
 // bad=true means the TERM was malformed, which is not the same as evaluating false. The caller
 // must fail the whole expression: folding a malformed term in as plain false let
 // `IF,junk,OR,x=1` run the gated command, the opposite of the fail-safe WCB_Variables.h promises.
@@ -407,8 +430,13 @@ static bool evalOneCondition(const String &cond, bool &bad) {
   String vStr = cond.substring(p + op.length()); vStr.trim();
   if (!name.length()) { Serial.printf("[VAR] IF: missing variable in '%s'\n", cond.c_str()); bad = true; return false; }
 
+  int32_t rhs = 0;
+  if (!parseConditionValue(vStr, rhs)) {
+    Serial.printf("[VAR] IF: '%s' in '%s' is not a number or true/false\n", vStr.c_str(), cond.c_str());
+    bad = true;
+    return false;
+  }
   int32_t lhs = getVariable(name, 0);
-  int32_t rhs = (int32_t)vStr.toInt();
   if (op == "=")  return lhs == rhs;
   if (op == "!=") return lhs != rhs;
   if (op == "<")  return lhs <  rhs;

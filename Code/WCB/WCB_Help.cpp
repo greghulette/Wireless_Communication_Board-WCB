@@ -888,6 +888,7 @@ void printCommandHelp(const String &cmd) {
         Serial.println(F("  (?VAR,SET creates/updates as PERSISTENT, same as ;VP)"));
         Serial.println(F("\nConditional -- IF (gates the NEXT delimited command):"));
         Serial.println(F("  IF,<name><op><int>             op = =  !=  <  >  <=  >="));
+        Serial.println(F("                                 <int> may be true/false (1/0)"));
         Serial.println(F("  IF,<cond>,AND|OR,<cond>,...    left-to-right, no parentheses"));
         Serial.println(F("\nExamples:"));
         Serial.println(F("  ;V,domeanimations,0            - disable a flag (volatile)"));
@@ -940,9 +941,13 @@ void printCommandHelp(const String &cmd) {
         Serial.println(F("                       each run: once it holds, the repeat ends. Each run"));
         Serial.println(F("                       is fresh, so the IFs in 'key' see current values."));
         Serial.println(F("  ;Rkey,STOP           Stop repeating 'key'     ;R,STOP  Stop them all"));
+        Serial.println(F("                       ?STOP does not end a repeat, and ;R...,STOP does"));
+        Serial.println(F("                       not stop the delays a run started: for a 'key'"));
+        Serial.println(F("                       with ;t, send both to stop at once."));
         Serial.println(F("  ;R                   List the repeats running (4 at most; a reboot"));
         Serial.println(F("                       ends them). Repeating a running key restarts it."));
-        Serial.println(F("                       A repeated sequence cannot start a repeat."));
+        Serial.println(F("                       A repeated sequence cannot start a repeat. A run"));
+        Serial.println(F("                       waits while the command queue is too busy for it."));
         Serial.println(F("\nExamples:"));
         Serial.println(F("  ?SEQ,SAVE,wave,CMD1^CMD2^CMD3      - Save sequence 'wave'"));
         Serial.println(F("  ?SEQ,SAVE,spin,;T500,SPIN^;T1000,STOP  - Timed sequence"));

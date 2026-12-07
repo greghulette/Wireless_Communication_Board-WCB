@@ -269,7 +269,7 @@ def config_lists_sequences(bench):
         assert monitoring == ["    None"], f"'Serial Monitoring:' reads {monitoring}, though nothing sets it"
 
 
-@test("seq.clear_all_empty_hash","OPT-IN (seq_wipe): ?SEQ,CLEAR,ALL and ?CCLEAR wipe W1's sequences and each re-stamps seq_mig_done (stored_cmds keeps exactly that one entry); an empty inventory hashes to 7A0B824E, not the documented 811C9DC5", needs=["wcb1"], links=[], opt_in="seq_wipe")
+@test("seq.clear_all_empty_hash","OPT-IN (seq_wipe): ?SEQ,CLEAR,ALL and ?CCLEAR wipe W1's sequences and each re-stamps seq_mig_done (stored_cmds keeps exactly that one entry, and on the large store its stamp seq_big_gen too); an empty inventory hashes to 7A0B824E, not the documented 811C9DC5", needs=["wcb1"], links=[], opt_in="seq_wipe")
 def clear_all_empty_hash(bench):
     """Doc bug: docs/SEQUENCE_INVENTORY.md:137 and :249, docs/WDP_DESIGN.md:109, WCB_Storage.h:164, WCB_WDP.h:89,
     tests/wdp_wire_test.cpp:69 and WCBClient (WCB_Client.h:404, README.md:536) give the empty hash as 811C9DC5, but
@@ -286,12 +286,16 @@ def clear_all_empty_hash(bench):
             raise Skip("a stored value cannot be replayed from one USB line")
         h0, _, names0 = _names(w)
         canonical = _canonical(w, names0)
+        # The large store keeps its stamp beside seq_mig_done (seq_big_gen, stampLargeStore in WCB_SeqStore.cpp), and
+        # writes it back after a clear too, or its next boot would take its own clear for one made without wcbfs.
+        large = (_store(w) or (0, 0, 0))[2] == 122880
+        want, what = (2, "seq_mig_done and seq_big_gen") if large else (1, "seq_mig_done")
         try:
             if not _has(w.run("?SEQ,CLEAR,ALL"), "All stored sequences cleared"):
                 problems.append("?SEQ,CLEAR,ALL did not confirm")
-            if _stored_cmds(w) != 1:
-                problems.append(f"after ?SEQ,CLEAR,ALL stored_cmds holds {_stored_cmds(w)} NVS entries, not 1 "
-                                f"(seq_mig_done): without it the legacy migration would run again at the next boot")
+            if _stored_cmds(w) != want:
+                problems.append(f"after ?SEQ,CLEAR,ALL stored_cmds holds {_stored_cmds(w)} NVS entries, not {want} "
+                                f"({what}): without seq_mig_done the legacy migration would run again at the next boot")
             if "No stored commands." not in [x.rstrip() for x in w.run("?SEQ,LIST")]:
                 problems.append("LIST is not empty")
             if _names(w) != ("7A0B824E", 0, []):
@@ -303,8 +307,8 @@ def clear_all_empty_hash(bench):
                 problems.append(f"one sequence {_names(w)} (host FNV-1a gives 0788F458)")
             if not _has(w.run("?CCLEAR"), "All stored sequences cleared"):
                 problems.append("?CCLEAR did not confirm")
-            if _stored_cmds(w) != 1:
-                problems.append(f"after ?CCLEAR stored_cmds holds {_stored_cmds(w)} NVS entries, not 1 (seq_mig_done)")
+            if _stored_cmds(w) != want:
+                problems.append(f"after ?CCLEAR stored_cmds holds {_stored_cmds(w)} NVS entries, not {want} ({what})")
             if _names(w)[:2] != ("7A0B824E", 0):
                 problems.append(f"after ?CCLEAR {_names(w)}")
         finally:
@@ -406,6 +410,7 @@ def reserved_bookkeeping_keys(bench):
         not_seq = "'{}' is a reserved name, not a sequence."
         for line, text in ((";Ckey_list", not_seq.format("key_list")),
                            (";SEQseq_mig_done,L", not_seq.format("seq_mig_done")),
+                           (";SEQseq_big_gen,L", not_seq.format("seq_big_gen")),
                            ("?SEQ,SAVE,key_list,HILX", "'key_list' is a reserved name (the sequence store keeps its own records under it). Not stored."),
                            ("?SEQ,SAVE,seq_mig_done,HILX", "'seq_mig_done' is a reserved name (the sequence store keeps its own records under it). Not stored."),
                            ("?SEQ,CLEAR,key_list", not_seq.format("key_list") + " Nothing cleared."),

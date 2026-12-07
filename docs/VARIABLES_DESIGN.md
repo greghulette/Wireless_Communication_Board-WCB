@@ -74,7 +74,10 @@ Note: there is no separate "declare" step — the first `;V` (volatile), `;VP`, 
 - **Compound:** conditions joined by `,AND,` / `,OR,`, evaluated **strictly
   left-to-right, no precedence / parentheses**.
   `IF,a=1,AND,b=1`  •  `IF,mode>2,OR,override=1`
-- **Right-hand side is a literal integer** (no var-to-var compares in v1).
+- **Right-hand side is a literal integer** (no var-to-var compares in v1): an optional sign and 1-10 digits within
+  int32, or `true` / `false` in any case, read as `1` / `0` the way `;V` stores them. Anything else makes the
+  condition malformed (`[VAR] IF: '<v>' in '<cond>' is not a number or true/false`), and a malformed IF skips its
+  command. The first operator character wins, so `x==1` is `x` `=` `=1`, malformed.
 - **Gates exactly the next `^`-delimited command.** True → next command runs.
   False → next command is skipped; the rest of the chain continues.
 
@@ -198,6 +201,7 @@ Newest first. One row per change that altered what this document describes.
 
 | Date | Commit | Change | Why |
 |---|---|---|---|
+| 2026-12-06 | branch `storage-8mb` | §2: a condition's right side is an integer or `true`/`false`; anything else is malformed (`parseConditionValue`, `WCB_Variables.cpp`), for IF and `UNTIL` both. | It went through `toInt()`, which reads what it cannot parse as 0: `UNTIL,lift==1` and `UNTIL,lift=true` both tested `lift == 0`, though `;V,lift,true` stores 1 (Travis's review of the branch). |
 | 2026-12-06 | branch `storage-8mb` | §3: `;R`'s `UNTIL` uses this condition syntax, checked before each fresh run of the repeated sequence. `evaluateIfCondition(expr, bad)` says a malformed expression apart from a false one. | A poll until a value changes needed the same calls pasted twenty times, since a chain reads its IFs once. A typo'd `UNTIL` would have run silently to its maximum. |
 | 2026-09-27 | `cc2a8a9` | A persistent set or clear that NVS refuses prints no confirmation and leaves RAM as it was; an empty store removes the key. | On a full store `?VAR,SET` printed the ERROR and then its `[persistent]` ACK, so the Wizard counted a value that was gone at the next boot, and a cleared variable came back (WCB coverage re-scan #13). |
 | 2026-08-06 | — | Split variables into **volatile** (`;V`, now the default — RAM-only) and **persistent** (`;VP` / `?VAR,SET` — NVS). `;VP` promotes a volatile var; `;V` never demotes a persistent one. Dropped the no-comma `;Vname` shorthand; `?VAR,LIST` now shows the type. Also corrected §5 (backup emits `?VAR,SET`, not `;V`). | A `;V` in a fast loop rewrote the whole NVS blob on every value change — hundreds of writes/sec could wear out the shared 20 KB partition in hours. Making the churny default RAM-only protects the flash without the user having to know; persistence is now an explicit opt-in (`;VP`). |

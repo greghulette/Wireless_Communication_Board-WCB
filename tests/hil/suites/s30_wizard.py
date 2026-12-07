@@ -354,6 +354,7 @@ _FAKE_MORE = (
     ("editors_fake_live_controls", "The WLED controls send ;L<id>,<verb> directly or through the relay; the HCR status modal renders the firmware's line, polls every 3 s only while open, and says when HCR is not configured"),
     ("flasher_fake_helpers", "The flasher's decisions: the detected chip wins, S2 and an unknown chip with no HW refused, the S3 bootloader by flash size (none when unknown), a changed partition table makes an update full, the branch from /dev/ or a valid override"),
     ("flasher_fake_8mb_table", "The 8 MB partition table (the large sequence store) only on a chip measured at 8 MB or more, with a bootloader declaring it (classic _boot_8MB, S3 size-matched); 4 MB keeps min_spiffs; an Update FW moves a min_spiffs board once; an unknown size keeps whichever table the board has"),
+    ("flasher_fake_8mb_mismatch", "A board on the 8 MB table whose bootloader declares 4 MB (it reset-loops) gets the matching bootloader with its app, settings kept - classic even at an unknown size, S3 size-matched, an S3 of unknown size refused; a listed 8 MB file that fails to download drops the run to app-only, never min_spiffs over the 8 MB table"),
 )
 for _key, _title in _FAKE_MORE:
     def _fake_more(bench, _id=f"wizard.{_key}"):

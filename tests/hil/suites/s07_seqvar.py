@@ -156,10 +156,13 @@ def repeat_until_stop(bench):
             _rep_cleanup(w)
 
 
-@test("seq.repeat_refused", "A repeat the board cannot run is refused with one line and starts nothing: no such sequence, an interval under 100 ms, 0 passes, an UNTIL that is not a condition (after IF's own line), an UNTIL that already holds, a sequence repeating itself from its own body, a repeated sequence starting a repeat, and a fifth repeat while 4 run; ;R,STOP stops all 4", needs=["wcb1"])
+@test("seq.repeat_refused", "A repeat the board cannot run is refused with one line and starts nothing: no such sequence, an interval under 100 ms, 0 passes, an UNTIL that is not a condition (after IF's own line) - 'hilrc==1' among them, whose '=1' is not a number - an UNTIL that already holds ('hilrc<true' reads true as 1), a sequence repeating itself from its own body, a repeated sequence starting a repeat - in its last pass too, after the repeat's slot is free - and a fifth repeat while 4 run; ;R,STOP stops all 4", needs=["wcb1"])
 def repeat_refused(bench):
     """WCB_SeqRepeat.cpp seqRepeatCommand's refusals, each checked by its line and by hilrc staying 0. The two lineage
-    rules stop repeats that re-arm each other: HILRS repeats itself from its own body; HILRQ, repeated, starts HILRP."""
+    rules stop repeats that re-arm each other: HILRS repeats itself from its own body; HILRQ, repeated, starts HILRP.
+    With at most 1 pass, HILRQ's repeat has ended by the time its pass runs (the slot is freed as the pass is queued):
+    the pass's lineage still marks it as one (SeqPath::fromRepeat), so HILRP is still refused - before 2026-12-06 it
+    started, and two such sequences restarted each other for good (Travis's review of the branch)."""
     w = usb_wcb(bench)
     extra = (("HILRS", ";RHILRS,200,5"), ("HILRQ", f";R{REP_KEY},200,3"),
              ("HILR1", ";S0r1"), ("HILR2", ";S0r2"), ("HILR3", ";S0r3"), ("HILR4", ";S0r4"))
@@ -181,10 +184,18 @@ def repeat_refused(bench):
             refused(f";R{REP_KEY},200,0", r"^\[REPEAT\] The most passes is 1 to 10000, not '0' - 'HILRP' not started\.")
             refused(f";R{REP_KEY},200,5,UNTIL,{REP_VAR}",
                     rf"^\[REPEAT\] UNTIL {REP_VAR} is not a condition - 'HILRP' not started\.")
+            refused(f";R{REP_KEY},200,5,UNTIL,{REP_VAR}==1",
+                    rf"^\[REPEAT\] UNTIL {REP_VAR}==1 is not a condition - 'HILRP' not started\.")
             refused(f";R{REP_KEY},200,5,UNTIL,{REP_VAR}=0", rf"^\[REPEAT\] 'HILRP': UNTIL {REP_VAR}=0 already holds - no passes\.")
+            refused(f";R{REP_KEY},200,5,UNTIL,{REP_VAR}<true",
+                    rf"^\[REPEAT\] 'HILRP': UNTIL {REP_VAR}<true already holds - no passes\.")
             refused(";CHILRS,L", r"^\[REPEAT\] 'HILRS' cannot repeat itself from inside its own run - not started\.")
             refused(";RHILRQ,1000,2",
                     r"^\[REPEAT\] 'HILRQ' is repeating, and a repeated sequence cannot start a repeat - 'HILRP' not started\.")
+            w.run(";R,STOP")
+            refused(";RHILRQ,1000,1",
+                    r"^\[REPEAT\] This ;R comes from a repeat's pass, and a repeated sequence cannot start a repeat - "
+                    r"'HILRP' not started\.")
             w.run(";R,STOP")
             if _rep_count(w) != 0:
                 problems.append(f"a refused repeat ran HILRP: hilrc is {_rep_count(w)}")

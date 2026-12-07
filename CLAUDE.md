@@ -283,10 +283,11 @@ changing before editing.**
       rows 0-5 byte-identical to min_spiffs - `make_8mb_artifacts.py` refuses to publish otherwise). Every build still
       compiles with min_spiffs and `_part.bin` stays min_spiffs; the 8 MB set is separate `_part_8MB` / `_ESP32_boot_8MB`
       artifacts that only the Wizard's flasher writes, after it measures the chip at 8 MB or more. **That table always
-      goes with a bootloader declaring 8 MB or more**: the app reads only the flash its bootloader's header declares, so
-      a 4 MB bootloader leaves `wcbfs` unreadable (the store checks, then keeps the small store), and a 4 MB chip given
-      an 8 MB bootloader does not boot. The first boot on `wcbfs` moves the small store in; a small-store file found
-      later is newer and wins every key both hold (`moveSmallStoreIn`).
+      goes with a bootloader declaring 8 MB or more**: the bootloader refuses the whole table at the first row past the
+      flash its own header declares, so with a 4 MB one the board reset-loops before the app runs (nothing to fall back
+      from; the Wizard's Step 3b-2 writes the matching bootloader on a board found like that), and a 4 MB chip given an
+      8 MB bootloader does not boot. The first boot on `wcbfs` moves the small store in; a small-store file found later
+      is newer and wins every key both hold (`moveSmallStoreIn`).
     - **Mounted for each call and unmounted as it returns**, 1.7 KB of heap, refused below 6 KB free (rule 14): a
       store call can fail for want of heap, so every caller handles `SEQ_E_*`. Don't keep it mounted between calls:
       held for 3 s, it cost a 250-token restore four tokens to out-of-memory. Loop task only, never the ESP-NOW
@@ -302,7 +303,12 @@ changing before editing.**
     - **NVS still decides when sequences are erased.** The Wizard's factory reset blanks only the NVS partition; a boot
       that finds the file without `stored_cmds/seq_mig_done` clears it - both stores' files on a large-store board,
       or the small one's would move back in. Keep that marker in NVS and keep it written at every boot that lacks it
-      (`migrateOldStoredCommands`), or a factory reset stops clearing sequences.
+      (`migrateOldStoredCommands`), or a factory reset stops clearing sequences. A clear made where `wcbfs` cannot be
+      seen (the min_spiffs table, or 7.1.2 after an OTA) re-stamps that marker, so the large store keeps a stamp of its
+      own, `stored_cmds/seq_big_gen` beside `/seqstamp` on `wcbfs` (`checkLargeStoreStamp`): every clear of that
+      namespace takes the NVS copy, and a boot on `wcbfs` whose file stamp NVS lacks clears the large file. A stamp
+      write NVS refuses removes the file's, so a missing NVS copy is never misread as a clear; the board's own
+      `?SEQ,CLEAR,ALL` writes it back. A single delete made without `wcbfs` still does not reach it.
     - **A boot that crashed mid-mount runs on the NVS fallback** (an RTC word; the core builds LittleFS with asserts
       on, so a damaged file system can `abort()` in the mount and would boot-loop). So does one after `?DEBUG,SEQNVS`,
       which the full-NVS HIL tests use to fill NVS with sequences. Every boot that mounts moves what NVS lists into
