@@ -5,6 +5,8 @@
 #include "src/EspSoftwareSerial/SoftwareSerial.h"   // vendored (tracker #78)
 #include "src/HumanCyborgRelationsAPI/hcr.h"  // WCB-patched HCR, bundled in-sketch (no lib install)
 #include <WcbCmd.h>          // shared ;H translator (HcrCodec) + fade (HcrFade) — same lib NaviCore runs
+#include "WCB_HcrForward.h"  // which HCR replies go on to the mesh (pure; tests/hcr_forward_test.cpp)
+#include "WCB_ChanSync.h"    // chanSyncRadioAway(): hold a forwarded reply while the radio is off channel
 
 // ---- Externs provided by WCB.ino / WCB_Storage.cpp ---------------------
 extern int           WCB_Number;
@@ -25,6 +27,7 @@ extern void         applyLiveBaud(int port, uint32_t baud);
 extern bool         isSerialPortUsedForWLED(int port);  // WCB_WLED.cpp — for the port-conflict guard
 extern bool         isSerialPortUsedForDFP(int port);   // WCB_DFP.cpp  — for the port-conflict guard
 extern bool         isSerialPortUsedForMaestro(int port);  // WCB_Maestro.cpp — local Maestro slots only
+extern void         broadcastOwnLine(const char *line);  // WCB.ino — this board's own line to its ports and the mesh
 
 // Serial3-5 are WcbSoftSerial instances defined in WCB.ino (library RX + RMT TX).
 // Serial1/Serial2 are the ESP32 core HardwareSerial globals.
@@ -195,10 +198,41 @@ static void hcrPoll() {
   if (debugHCR) Serial.printf("[HCR-DBG] TX poll -> %s", HCR_POLL_FRAME);   // frame ends in \n
 }
 
+// A WAV-list reply waiting for the radio to come back to the mesh channel (CLAUDE.md rule 18: sent while channel
+// sync has it away, its mesh copy reaches nobody). The whole broadcast waits, local ports too, for at most ~1.5 s.
+// One line is enough: a requester asks for one entry at a time and waits for it.
+static char _hcrFwdHeld[hcrfwd::MAX_LINE + 1];
+
+static void hcrSendHeldReply() {
+  if (!_hcrFwdHeld[0] || chanSyncRadioAway()) return;
+  if (debugHCR) Serial.printf("[HCR-FWD] %s -> broadcast\n", _hcrFwdHeld);
+  broadcastOwnLine(_hcrFwdHeld);
+  _hcrFwdHeld[0] = '\0';
+}
+
+// A reply that whoever sent the request with ;H,RAW needs (today the WAV list, <QL,...>) is broadcast as the HCR sent
+// it - to this board's broadcast-enabled serial ports and USB as well as the mesh, so a controller wired to any port,
+// here or on another WCB, gets it. The library owns the port, so these bytes never reach the broadcast path on their
+// own, and it parses none of them. Returns true when the frame was one of those.
+static bool hcrForwardReply(const char *frame) {
+  char line[hcrfwd::MAX_LINE + 1];
+  if (!hcrfwd::buildForwardLine(frame, line, sizeof(line))) return false;
+  if (debugHCR && _hcrFwdHeld[0]) Serial.printf("[HCR-FWD] %s dropped: radio still away\n", _hcrFwdHeld);
+  memcpy(_hcrFwdHeld, line, sizeof(line));
+  hcrSendHeldReply();
+  return true;
+}
+
 // Every frame the library receives lands here once it is parsed (loop task,
 // from _hcr->update()). This is what STATUS age/rx report, and — with
 // ?DEBUG,HCR,ON — the only visible trace of what the HCR actually sent.
 void WcbHCR::onFrame(const char *frame, bool parsed) {
+  if (!parsed && hcrForwardReply(frame)) {
+    if (debugHCR) Serial.printf("[HCR-RX] <%s>  (forwarded)\n", frame);
+    _hcrLastRxMs = millis();   // a well-formed reply: the HCR is answering
+    _hcrRxFrames++;
+    return;
+  }
   if (debugHCR) Serial.printf("[HCR-RX] <%s>%s\n", frame, parsed ? "" : "  (ignored)");
   if (!parsed) return;
   _hcrLastRxMs = millis();
@@ -287,12 +321,13 @@ void beginHCR() {
 }
 
 // Call once per loop() tick. Non-blocking: HCRVocalizer::update() parses up to
-// HCR_BUFFER_SIZE waiting RX bytes per call. We schedule hcrPoll() ourselves on
+// HCR_RX_DRAIN waiting RX bytes per call. We schedule hcrPoll() ourselves on
 // a millis() timer so pollSec can be the full documented 3-3600s range
 // (library's refreshSpeed is uint16_t and would overflow at >=66s).
 void processHCRTick() {
   if (!_hcr) return;
   _hcr->update();
+  hcrSendHeldReply();             // a WAV-list reply held while the radio was away
   hcrStepFades();                 // non-blocking volume ramps
 
   // Own-timer auto-poll. pollSec==0 -> off; user can still ?HCR,REFRESH.

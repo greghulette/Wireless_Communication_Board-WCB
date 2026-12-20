@@ -10129,6 +10129,23 @@ void processBroadcastCommand(const String &cmd, int sourceID) {
     }
 }
 
+// A line this board ORIGINATES as a broadcast from a device it owns - today the HCR vocalizer's WAV-list replies
+// (WCB_HCR.cpp). It goes where a broadcast line read from a serial port goes: every local port with broadcast output on
+// (processBroadcastCommand skips the device ports, the HCR's own included), USB if ?BCAST,S0 is on, and the mesh. Two
+// things differ from a line read off the port. Source 0, not the device's port: ?HCR,PORT blocks broadcast FROM that
+// port, which keeps the HCR's other replies off the mesh, and would drop this one too. And the loop-prevention flag
+// is cleared for this one call, as in sendOwnBroadcast: the line is often read inside the handler of a command that
+// came over the mesh (;H,RAW), and it is still this board's own, so it must reach the mesh. Loop task only (rule 3).
+void broadcastOwnLine(const char *line) {
+    if (!line || !*line) return;
+    String cmd(line);
+    if (!cmd.c_str() || cmd.length() == 0) return;   // allocation failed (rule 14)
+    bool saved = lastReceivedViaESPNOW;
+    lastReceivedViaESPNOW = false;
+    processBroadcastCommand(cmd, 0);
+    lastReceivedViaESPNOW = saved;
+}
+
 // processIncomingSerial for each serial port
 // True while a Kyber bridge task is draining this LOCAL Maestro port: forwardMaestroDataToRemoteKyber
 // and forwardMaestroDataToLocalKyber read EVERY local Maestro port, not a fixed one. The parser must
