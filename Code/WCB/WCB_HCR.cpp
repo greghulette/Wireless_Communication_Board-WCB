@@ -223,10 +223,64 @@ static bool hcrForwardReply(const char *frame) {
   return true;
 }
 
+// ---- The WCB's own WAV-list requests --------------------------------------
+// ;H,WAVLIST,<n> asks for one entry and the reply is broadcast (hcrForwardReply), like one asked for with ;H,RAW.
+// ?HCR,GET,WAV,<n> asks for one entry for THIS console: the matching reply is printed here, not broadcast, and
+// an HCR that does not answer in HCR_WAV_REPLY_MS says so (<QL> came in vocalizer firmware v7).
+// The time allows a 187-character reply at 9600 baud (~200 ms) and the vocalizer's lookup on its SD card.
+static const unsigned long HCR_WAV_REPLY_MS = 1500UL;
+static long          _hcrWavGetIdx = -1;   // the index ?HCR,GET,WAV is waiting for; -1 = none
+static unsigned long _hcrWavGetMs  = 0;    // millis() that request went out
+static unsigned long _hcrWavTxMs   = 0;    // millis() of the last WAV-list request of any kind (poll hold); 0 = none
+
+// A WAV-list request went out (ours, or a ;H,RAW payload holding QL): its reply is on its way.
+static void hcrNoteWavQuery() {
+  _hcrWavTxMs = _hcrQueryTxMs = millis();
+  if (_hcrWavTxMs == 0) _hcrWavTxMs = 1;   // 0 means "none"
+}
+
+// True while a WAV-list reply may still be arriving. processHCRTick holds the status poll meanwhile: on S3-S5 the
+// port cannot receive while it transmits (rule 13), and a poll sent then cuts the reply short.
+static bool hcrWavReplyDue() {
+  return _hcrWavTxMs != 0 && (millis() - _hcrWavTxMs < HCR_WAV_REPLY_MS);
+}
+
+static bool hcrSendWavQuery(long index) {
+  char q[16];
+  if (!_hcrPort || !hcrfwd::buildWavListQuery(index, q, sizeof(q))) return false;
+  _hcrPort->print(q);   // one write: Print::print(const char*)
+  hcrNoteWavQuery();
+  if (debugHCR) Serial.printf("[HCR-DBG] TX wavlist -> %s", q);   // q ends in \n
+  return true;
+}
+
+// The reply ?HCR,GET,WAV is waiting for: printed on the console and NOT broadcast (this board asked, not a
+// controller). Returns false for any other frame, which then goes on to hcrForwardReply.
+static bool hcrWavGetReply(const char *frame) {
+  if (_hcrWavGetIdx < 0 || hcrfwd::wavListIndex(frame) != _hcrWavGetIdx) return false;
+  if (hcrfwd::wavListPastEnd(frame)) Serial.printf("[HCR] WAV %ld = none (past the end of the list)\n", _hcrWavGetIdx);
+  else                               Serial.printf("[HCR] WAV %ld = %s\n", _hcrWavGetIdx, hcrfwd::wavListEntry(frame));
+  _hcrWavGetIdx = -1;
+  return true;
+}
+
+// Loop task: a ?HCR,GET,WAV whose reply never came.
+static void hcrWavGetTimeout() {
+  if (_hcrWavGetIdx < 0 || millis() - _hcrWavGetMs < HCR_WAV_REPLY_MS) return;
+  Serial.printf("[HCR] WAV %ld: no reply (the WAV list needs vocalizer firmware v7 or later)\n", _hcrWavGetIdx);
+  _hcrWavGetIdx = -1;
+}
+
 // Every frame the library receives lands here once it is parsed (loop task,
 // from _hcr->update()). This is what STATUS age/rx report, and — with
 // ?DEBUG,HCR,ON — the only visible trace of what the HCR actually sent.
 void WcbHCR::onFrame(const char *frame, bool parsed) {
+  if (!parsed && hcrWavGetReply(frame)) {
+    if (debugHCR) Serial.printf("[HCR-RX] <%s>  (GET,WAV)\n", frame);
+    _hcrLastRxMs = millis();
+    _hcrRxFrames++;
+    return;
+  }
   if (!parsed && hcrForwardReply(frame)) {
     if (debugHCR) Serial.printf("[HCR-RX] <%s>  (forwarded)\n", frame);
     _hcrLastRxMs = millis();   // a well-formed reply: the HCR is answering
@@ -283,6 +337,9 @@ void beginHCR() {
   // A fade from the previous binding (paused while ?HCR,CLEAR left no port) must not
   // resume on the new one.
   for (int c = CH_V; c <= CH_B; c++) hcrCancelFade(c);
+  // Nor may a WAV-list request to the old binding: its answer can only come on the old port.
+  _hcrWavGetIdx = -1;
+  _hcrWavTxMs   = 0;
 
   if (!hcrConfig.configured ||
       hcrConfig.serialPort < 1 || hcrConfig.serialPort > 5) {
@@ -328,6 +385,7 @@ void processHCRTick() {
   if (!_hcr) return;
   _hcr->update();
   hcrSendHeldReply();             // a WAV-list reply held while the radio was away
+  hcrWavGetTimeout();             // a ?HCR,GET,WAV the HCR never answered
   hcrStepFades();                 // non-blocking volume ramps
 
   // Own-timer auto-poll. pollSec==0 -> off; user can still ?HCR,REFRESH.
@@ -335,10 +393,13 @@ void processHCRTick() {
   // inside the poll's ~60-90 ms reply window and garble it. Polls when the fade ends,
   // or once the poll is a whole pollSec overdue, so a long or looping fade can't stop
   // polling (a garbled reply is rejected by the library's validation).
+  // Held the same way while a WAV-list reply is on its way (hcrWavReplyDue): a requester walking the list asks for
+  // one entry after another, and a poll sent mid-reply cut that entry short on S3-S5. The same overdue bound keeps a
+  // long walk from stopping polling.
   unsigned long now = millis();
   bool fading = hcrFade.active(CH_V) || hcrFade.active(CH_A) || hcrFade.active(CH_B);
   long overdueMs = (long)(now - _hcrNextPollMs);
-  bool hold = fading && overdueMs < (long)((unsigned long)hcrConfig.pollSec * 1000UL);
+  bool hold = (fading || hcrWavReplyDue()) && overdueMs < (long)((unsigned long)hcrConfig.pollSec * 1000UL);
   if (hcrConfig.pollSec > 0 && !hold && overdueMs >= 0) {
     hcrPoll();
     // Until all three volumes have been seeded from the HCR (e.g. it was still
@@ -455,6 +516,7 @@ void processHCRRuntimeCommand(const String &message) {
       if (!payload.endsWith("\n")) _hcrPort->print('\n');
       hcrNoteVolWrite(-1);   // opaque payload may carry a <PV..> — don't seed from older replies
       _hcrQueryTxMs = millis();   // ...or a <Q..>: its replies are in flight for the next ~100 ms
+      if (payload.indexOf("QL") >= 0) hcrNoteWavQuery();   // a WAV-list query: hold the poll for its reply
     }
     if (debugHCR || debugEnabled) Serial.printf("[HCR-DBG] TX raw -> %s\n", payload.c_str());
     return;
@@ -674,6 +736,19 @@ void processHCRRuntimeCommand(const String &message) {
     hcrStartFade(ch, cur, 0, sec, true, cur);       // ramp->0, StopWAV, restore cur
     return;
   }
+  // WAVLIST,<n>: ask the HCR for entry n of its WAV list (0-based). The reply, <QL,n,number,durationMs,name>, is
+  // broadcast as the HCR sent it (hcrForwardReply): to this board's broadcast ports, USB with ?BCAST,S0 on, and the
+  // mesh. ;H,RAW,<QLn> asks too, but a bare query loses its reply on S3-S5 (rule 13); this sends <QM,QLn>.
+  if (vU == "WAVLIST") {
+    String a = hcrField(body, 1);
+    long idx = hcrfwd::parseWavListIndex(a.c_str());
+    if (idx < 0 || hcrField(body, 2).length()) {
+      Serial.printf("[HCR] Usage: ;H,WAVLIST,<0-%ld>  (the reply <QL,...> is broadcast)\n", hcrfwd::MAX_INDEX);
+      return;
+    }
+    hcrSendWavQuery(idx);
+    return;
+  }
   if (vU == "FADEIN") {
     int ch  = hcrChan(hcrField(body, 1));           // A|B
     int sec = hcrField(body, 2).toInt();
@@ -867,8 +942,23 @@ void configureHCR(const String &args) {
                                   }
                                   Serial.printf("[HCR] VOL %s = %.0f\n", f.c_str(),
                                                 c >= 0 ? _hcr->GetVolume(c) : -1.0f); }
+    else if (key == "WAV")      { // Not cached: asks the HCR, and its reply prints when it comes (hcrWavGetReply)
+                                  // or, after HCR_WAV_REPLY_MS, that none came. One request at a time: a newer
+                                  // GET,WAV replaces a pending one, whose late reply is then broadcast like any
+                                  // other (a reply takes ~100-200 ms, so only a burst of GETs sees this).
+                                  long idx = hcrfwd::parseWavListIndex(hcrField(fU, 1).c_str());
+                                  if (idx < 0 || hcrField(fU, 2).length()) {
+                                    Serial.printf("[HCR] Usage: %cHCR,GET,WAV,<0-%ld>\n", LocalFunctionIdentifier,
+                                                  hcrfwd::MAX_INDEX);
+                                  } else if (!_hcrPort) {
+                                    Serial.println("[HCR] Not configured");
+                                  } else {
+                                    hcrSendWavQuery(idx);
+                                    _hcrWavGetIdx = idx;
+                                    _hcrWavGetMs  = millis();
+                                  } }
     else Serial.println("[HCR] GET fields: EMOTION,H|S|M|C / DURATION / OVERRIDE / "
-                        "MUSE / WAVCOUNT / PLAYING,V|A|B / VOL,V|A|B");
+                        "MUSE / WAVCOUNT / PLAYING,V|A|B / VOL,V|A|B / WAV,<n>");
     return;
   }
 

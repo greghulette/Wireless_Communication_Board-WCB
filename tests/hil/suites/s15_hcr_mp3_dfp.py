@@ -21,8 +21,8 @@ from contextlib import contextmanager
 
 from hil.navicore import DBG_MAESTRO, NaviCore
 from hil.runner import Skip, test
-from suites.common import (NOISE, Console, Watch, config_guard, link, marker, nonce, probe_in_mesh, require_tokens,
-                           snapshot, token, usb_wcb)
+from suites.common import (NOISE, Console, Watch, config_guard, link, marker, nonce, prime, probe_in_mesh,
+                           require_tokens, snapshot, token, usb_wcb)
 from suites.s14_pwm import _no_pwm, _pwm_reboot
 from suites.s22_maestro_kyber import _wdp_off
 
@@ -623,7 +623,7 @@ def status_reply_parse(bench):
                     ("DURATION", "[HCR] DURATION = 2.50"), ("OVERRIDE", "[HCR] OVERRIDE = 1"), ("MUSE", "[HCR] MUSE = 1"),
                     ("WAVCOUNT", "[HCR] WAVCOUNT = 9"), ("PLAYING,A", "[HCR] PLAYING PLAYING,A = 5"),
                     ("VOL,X", "[HCR] VOL VOL,X = -1"),
-                    ("FOO", "[HCR] GET fields: EMOTION,H|S|M|C / DURATION / OVERRIDE / MUSE / WAVCOUNT / PLAYING,V|A|B / VOL,V|A|B")]
+                    ("FOO", "[HCR] GET fields: EMOTION,H|S|M|C / DURATION / OVERRIDE / MUSE / WAVCOUNT / PLAYING,V|A|B / VOL,V|A|B / WAV,<n>")]
             for field, line in gets:
                 pm = s4.mark()
                 out = _run(c2, f"?HCR,GET,{field}")
@@ -640,6 +640,169 @@ def status_reply_parse(bench):
         finally:
             probe.rule_del(1)
             probe.rule_del(2)
+    assert not problems, "; ".join(problems)
+
+
+QL0 = b"<QL,0,0,3249,0000Leia.wav>"   # the vocalizer v7 WAV-list reply PR #21 quotes
+QL_END = b"<QL,9,-1,-1,>"               # past the end of the list
+
+
+def _wavlist_rules(s4):
+    """The probe answers the WCB's two WAV-list requests the way a v7 vocalizer does: QM's reply, then the entry.
+    50 ms, as hcr.status_reply_parse: W2's soft-serial TX would clobber an overlapping reply's RX edges."""
+    s4.rule(1, b"<QM,QL0>\n".hex().upper(), b"<QM,1>\n" + QL0 + b"\n", delay_ms=50)
+    s4.rule(2, b"<QM,QL9>\n".hex().upper(), b"<QM,1>\n" + QL_END + b"\n", delay_ms=50)
+
+
+@test("hcr.wavlist_forward", "WAV list (vocalizer v7 <QL>, PR #21): ;H,WAVLIST from W1 asks W2 S4 with <QM,QLn>; the reply goes to W2's broadcast ports and over the mesh to W1's, never back to S4, QM's reply nowhere; a 160-character name whole; an over-long frame's tail never", needs=["wcb1"], links=["W1S3", "W2S3", "W2S4", "W2S5"])
+def wavlist_forward(bench):
+    far, s3, s4, s5 = link(bench, 1, "S3"), link(bench, 2, "S3"), link(bench, 2, "S4"), link(bench, 2, "S5")
+    require_tokens(bench, 1, "?BCAST,OUT,S3,ON", "?BCAST,OUT,S0,OFF")
+    require_tokens(bench, 2, "?BCAST,OUT,S3,ON", "?BCAST,OUT,S5,ON")
+    w = usb_wcb(bench)
+    outs = (s3, s5, far)
+    problems = []
+    with _hcr_w2(bench):
+        try:
+            _wavlist_rules(s4)
+            prime(*outs)
+            time.sleep(0.5)
+            # W1 routes ;H to W2 (?HCR,REMOTE,W2). The request is QM + QL in one container, and the reply arrives on
+            # each port once, as the HCR sent it, '<' and '>' included (writeSerialString adds the '\r').
+            for idx, reply in (("0", QL0), ("9", QL_END)):
+                watch = Watch(s4, *outs)
+                pm = s4.mark()
+                w.send(f";H,WAVLIST,{idx}")
+                for l in outs:
+                    try:
+                        watch.expect(l, reply + b"\r", timeout=3)
+                    except AssertionError:
+                        problems.append(f"WAVLIST,{idx}: {l.key} never got {reply!r}: {watch.got(l)!r}")
+                time.sleep(0.8)
+                sent = [t for _, t in _timed_frames(s4, pm)]
+                if sent != [f"<QM,QL{idx}>"]:
+                    problems.append(f"WAVLIST,{idx}: W2 S4 carried {sent}, expected ['<QM,QL{idx}>']")
+                for l in outs:
+                    got = watch.got(l)
+                    if got.count(reply) != 1 or b"<QM" in got:
+                        problems.append(f"WAVLIST,{idx}: {l.key} got {got!r} (the reply once, QM's never)")
+                if reply in watch.got(s4):
+                    problems.append(f"WAVLIST,{idx}: the reply was written back to the HCR's own port")
+            # A reply nobody asked for is forwarded too (a controller may have asked with ;H,RAW), and the probe's rules
+            # hold 64 bytes, so this one is injected: a 160-character name, which the old 64-byte frame buffer dropped.
+            # The line is 176 characters, under the 187 one mesh packet carries (hcrfwd::MAX_LINE).
+            long_reply = b"<QL,12,12,4000," + b"R2D2_" + b"x" * 151 + b".wav>"
+            watch = Watch(*outs)
+            s4.send(long_reply + b"\n")
+            for l in outs:
+                try:
+                    watch.expect(l, long_reply + b"\r", timeout=3)
+                except AssertionError:
+                    problems.append(f"the 160-character name never reached {l.key} whole: {watch.got(l)[-60:]!r}")
+            time.sleep(0.5)
+            # Past the 186-byte buffer the library drops the frame and reads its tail as a new one; that tail is no
+            # WAV-list reply, so nothing is forwarded.
+            watch = Watch(*outs)
+            s4.send(b"<QL,13,13,4000," + b"y" * 200 + b".wav>\n")
+            time.sleep(2.0)
+            leaked = [f"{l.key}: {watch.got(l)[:60]!r}" for l in outs if watch.got(l)]
+            if leaked:
+                problems.append(f"an over-long frame (or its tail) was forwarded: {leaked}")
+        finally:
+            s4.probe.rule_del(1)
+            s4.probe.rule_del(2)
+    assert not problems, "; ".join(problems)
+
+
+@test("hcr.wavlist_get", "?HCR,GET,WAV prints the entry on W2's console and broadcasts it nowhere; past the end; no reply in 1.5 s; bad indexes print usage and send nothing; the status poll waits for a WAV-list reply in flight", needs=["wcb1"], links=["W1S3", "W2S3", "W2S4", "W2S5"])
+def wavlist_get(bench):
+    far, s3, s4, s5 = link(bench, 1, "S3"), link(bench, 2, "S3"), link(bench, 2, "S4"), link(bench, 2, "S5")
+    require_tokens(bench, 1, "?BCAST,OUT,S3,ON", "?BCAST,OUT,S0,OFF")
+    require_tokens(bench, 2, "?BCAST,OUT,S3,ON", "?BCAST,OUT,S5,ON")
+    outs = (s3, s5, far)
+    problems = []
+    with _hcr_w2(bench) as c2:
+        try:
+            _wavlist_rules(s4)
+            for idx, line in (("0", "[HCR] WAV 0 = 0,3249,0000Leia.wav"),
+                              ("9", "[HCR] WAV 9 = none (past the end of the list)")):
+                watch = Watch(*outs)
+                pm = s4.mark()
+                m = c2.send(f"?HCR,GET,WAV,{idx}")
+                try:
+                    c2.expect(re.escape(line) + r"\s*$", timeout=3, since=m)
+                except AssertionError:
+                    problems.append(f"GET,WAV,{idx}: no {line!r} in {[x for x in c2.lines(m) if 'HCR' in x]}")
+                time.sleep(1.8)   # past HCR_WAV_REPLY_MS: an answered GET must not also say "no reply"
+                sent = [t for _, t in _timed_frames(s4, pm)]
+                if sent != [f"<QM,QL{idx}>"]:
+                    problems.append(f"GET,WAV,{idx}: W2 S4 carried {sent}")
+                leaked = [l.key for l in outs if b"<QL" in watch.got(l)]
+                if leaked:
+                    problems.append(f"GET,WAV,{idx}: the reply was broadcast to {leaked}")
+                extra = [x for x in c2.lines(m) if x.startswith("[HCR] WAV") and x.rstrip() != line]
+                if extra:
+                    problems.append(f"GET,WAV,{idx}: more WAV lines {extra}")
+            # No answer (no rule for index 5): one line, after HCR_WAV_REPLY_MS
+            m = c2.send("?HCR,GET,WAV,5")
+            t0 = time.monotonic()
+            try:
+                c2.expect(re.escape("[HCR] WAV 5: no reply (the WAV list needs vocalizer firmware v7 or later)"), timeout=4,
+                          since=m)
+                waited = time.monotonic() - t0
+                if waited < 1.2:
+                    problems.append(f"'no reply' came after {waited:.2f} s, before the 1.5 s reply window")
+            except AssertionError:
+                problems.append(f"GET,WAV,5 with no answer printed {[x for x in c2.lines(m) if 'HCR' in x]}")
+            # Bad indexes: the usage line, nothing on the wire
+            for cmd, usage in ((";H,WAVLIST", "[HCR] Usage: ;H,WAVLIST,<0-9999>  (the reply <QL,...> is broadcast)"),
+                               (";H,WAVLIST,10000", None), (";H,WAVLIST,-1", None), (";H,WAVLIST,A", None),
+                               (";H,WAVLIST,1,2", None),
+                               ("?HCR,GET,WAV", "[HCR] Usage: ?HCR,GET,WAV,<0-9999>"), ("?HCR,GET,WAV,12345", None)):
+                usage = usage or ("[HCR] Usage: ;H,WAVLIST,<0-9999>  (the reply <QL,...> is broadcast)" if cmd.startswith(";")
+                                  else "[HCR] Usage: ?HCR,GET,WAV,<0-9999>")
+                pm = s4.mark()
+                out = _run(c2, cmd)
+                if usage not in out:
+                    problems.append(f"{cmd}: {out}")
+                sent = [t for _, t in _timed_frames(s4, pm)]
+                if sent:
+                    problems.append(f"{cmd} sent {sent}")
+            # The poll waits for a reply in flight. POLL,3: find a poll on the probe's clock, ask for entry 0 about
+            # 2.5 s later, so the next poll falls due ~0.5 s into the 1.5 s reply window. It must wait for the window
+            # to close (unheld it would go at once and, on S3-S5, cut the reply short).
+            # The relayed console's latency varies, so an attempt whose request missed that window (the poll due
+            # before it, or after the window anyway) proves nothing and is made again.
+            c2.expect(r"\[HCR\] Poll interval = 3s", since=c2.send("?HCR,POLL,3"))
+            poll_text = POLL.decode().rstrip()
+            judged = None
+            for attempt in range(3):
+                pm = s4.mark()
+                s4.expect(POLL, timeout=5, since=pm)
+                time.sleep(2.5)
+                c2.send("?HCR,GET,WAV,0")
+                time.sleep(4.0)
+                frames = _timed_frames(s4, pm)
+                q = next((ms for ms, t in frames if t == "<QM,QL0>"), None)
+                polls = [ms for ms, t in frames if t == poll_text]
+                prev = max((ms for ms in polls if q is not None and ms < q), default=None)
+                nxt = min((ms for ms in polls if q is not None and ms > q), default=None)
+                bench.note(f"poll hold attempt {attempt + 1}: query {q}, polls {polls} (probe ms)")
+                if q is None or prev is None or nxt is None:
+                    continue
+                due = prev + 3000
+                if q < due < q + 1400:        # the poll fell due inside the reply window: this attempt counts
+                    judged = nxt - q
+                    break
+            c2.expect(r"\[HCR\] Poll interval = 0s", since=c2.send("?HCR,POLL,OFF"))
+            if judged is None:
+                problems.append("poll hold: no attempt put the WAV-list request where the next poll fell due inside its "
+                                "reply window (see the notes)")
+            elif not 1350 <= judged <= 2200:
+                problems.append(f"poll hold: the poll went {judged} ms after the WAV-list request (held: ~1500)")
+        finally:
+            s4.probe.rule_del(1)
+            s4.probe.rule_del(2)
     assert not problems, "; ".join(problems)
 
 

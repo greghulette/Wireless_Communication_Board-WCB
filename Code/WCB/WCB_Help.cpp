@@ -697,6 +697,9 @@ void printCommandHelp(const String &cmd) {
         Serial.println(F("                      DURATION / OVERRIDE / MUSE / WAVCOUNT /"));
         Serial.println(F("                      PLAYING,V|A|B / VOL,V|A|B). VOL also"));
         Serial.println(F("                      asks the HCR; the answer shows next time"));
+        Serial.println(F("  GET,WAV,<n>       Ask the HCR for entry n (0-based) of its WAV"));
+        Serial.println(F("                      list; prints number,ms,name when it answers"));
+        Serial.println(F("                      (vocalizer firmware v7 or later)"));
         Serial.println(F("\nRuntime Actions (use ;H,...):"));
         Serial.println(F("  ;H,STIM,e,lvl       Stimulate  e=H|S|M|C  lvl=MOD|STRONG"));
         Serial.println(F("  ;H,TRIGGER,e,lvl    Trigger (same payload as STIM)"));
@@ -726,6 +729,9 @@ void printCommandHelp(const String &cmd) {
         Serial.println(F("  ;H,FN,fn,chan,track Numeric dispatch (RC fn/chan/track)"));
         Serial.println(F("                      fn 20 = graceful emote stop, 21 = graceful"));
         Serial.println(F("                      stop all (same bytes as ;H,STOP*,GRACEFUL)"));
+        Serial.println(F("  ;H,WAVLIST,n        Ask for WAV-list entry n (0-based). The reply"));
+        Serial.println(F("                      <QL,n,number,ms,name> is broadcast to the"));
+        Serial.println(F("                      ports and the mesh (vocalizer firmware v7+)"));
         Serial.println(F("  ;H,RAW,<string>     Send a literal HCR string verbatim"));
         Serial.println(F("\nExamples:"));
         Serial.println(F("  ?HCR,PORT,S1:9600             - HCR on S1 at 9600 baud"));
@@ -735,6 +741,7 @@ void printCommandHelp(const String &cmd) {
         Serial.println(F("  ;H,PLAY,A,42                  - Play WAV 42 on channel A"));
         Serial.println(F("  ;H,VOL,V,80                   - Vocalizer volume 80"));
         Serial.println(F("  ;H,RAW,<MM,QM>                - Literal HCR string"));
+        Serial.println(F("  ?HCR,GET,WAV,0                - First file on the HCR's SD card"));
         Serial.println(F("  ;W2,;H,STIM,M,STRONG          - Stimulate WCB2's HCR"));
         Serial.println(F("\nNotes:"));
         Serial.println(F("  - HCR status is poll-based; STATUS reflects the last poll"));
@@ -742,7 +749,8 @@ void printCommandHelp(const String &cmd) {
         Serial.println(F("       vage = s since it last confirmed all of vV/vA/vB, -1 = not yet)"));
         Serial.println(F("  - A volume set via ;H,VOL/VOLUP/VOLDN/fades/FN shows in STATUS at"));
         Serial.println(F("      once; the next poll after it replaces it with the HCR's report"));
-        Serial.println(F("  - Port is dedicated: broadcast I/O is disabled on it"));
+        Serial.println(F("  - Port is dedicated: broadcast I/O is disabled on it. The one"));
+        Serial.println(F("      exception: WAV-list replies <QL,...> are broadcast"));
         Serial.println(F("  - Debug: ?DEBUG,HCR,ON (or dhcron) logs commands sent +"));
         Serial.println(F("      every reply as [HCR-RX]; ?DEBUG,HCR,OFF / dhcroff"));
         Serial.println(F("  - Saved to NVS and persists across reboots"));

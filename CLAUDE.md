@@ -347,7 +347,7 @@ g++ -std=c++11 -Wall -Wextra -O2 tests/config_parts_test.cpp -o config_parts_tes
 g++ -std=c++11 -Wall -Wextra -O2 tests/seqnames_page_test.cpp -o seqnames_page_test && ./seqnames_page_test
 # STATS / ETM / SEQGET results in parts (split, header, join, the requester's clock; WCB_ResultWire.h, shared too)
 g++ -std=c++11 -Wall -Wextra -O2 tests/result_parts_test.cpp -o result_parts_test && ./result_parts_test
-# which HCR replies go on to the mesh (the <QL,...> WAV list) and as what bytes (WCB_HcrForward.h)
+# which HCR replies go on to the mesh (the <QL,...> WAV list) and as what bytes; ;H,WAVLIST / ?HCR,GET,WAV (WCB_HcrForward.h)
 g++ -std=c++11 -Wall -Wextra -O2 tests/hcr_forward_test.cpp -o hcr_forward_test && ./hcr_forward_test
 
 # Hardware-in-the-loop — real boards on Greg's bench, pyserial only (docs/HIL_TESTING.md)

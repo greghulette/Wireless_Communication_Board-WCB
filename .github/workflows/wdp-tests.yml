@@ -10,8 +10,8 @@ name: WDP wire tests
 #                       Code/WCB/WCB_SeqNamesWire.h itself, the file WCB_Client ships too
 #   result_parts_test   ?MGMT,STATS / ETM,CHAR / SEQGET results in parts (split, header, join, the
 #                       requester's clock): it includes Code/WCB/WCB_ResultWire.h, shipped by WCB_Client too
-#   hcr_forward_test    which HCR replies go on to the mesh (the <QL,...> WAV list) and as what bytes: it
-#                       includes Code/WCB/WCB_HcrForward.h itself
+#   hcr_forward_test    which HCR replies go on to the mesh (the <QL,...> WAV list) and as what bytes, and
+#                       the WCB's own WAV-list request: it includes Code/WCB/WCB_HcrForward.h itself
 # One job each, so one failing never hides another's result. All run on any test's
 # paths: the workflow name is kept so existing links and badges still resolve.
 
