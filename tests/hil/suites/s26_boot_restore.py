@@ -546,8 +546,9 @@ def advert_stagger_by_number(bench):
     :9377). wdpBegin phases the periodic backstop by the board number and prints '[WDP] discovery enabled'
     (WCB_WDP.cpp:1969-1970); the 60 s reschedule adds no jitter (:383-386). The boot burst, a solicited advert and an
     on-change advert ride the other timer (:378-382, :364-371, :395-401) and print the same '[WDP] advert sent' line under
-    ?DEBUG,MGMT (:344), so the advert timed is the first after 55 s that no '[WDP] solicited' line preceded by under
-    1.5 s. Nothing polls during the window. Each line's host time is good to about 0.1 s (docs/HIL_TESTING.md §6); the
+    ?DEBUG,MGMT (:344), so the advert timed is the first after 55 s that is not the one advert answering a
+    '[WDP] solicited' line (the first within 1.5 s after it). The harness polls nothing during the window, but NaviCore's
+    transmit watchdog solicits every 30 s. Each line's host time is good to about 0.1 s (docs/HIL_TESTING.md §6); the
     two candidates are 0.5 s apart. Changes nothing (?DEBUG is RAM only)."""
     w = usb_wcb(bench)
     problems = []
@@ -573,9 +574,18 @@ def advert_stagger_by_number(bench):
             pairs = list(c2.dev.lines[m:])
         finally:
             w2.run("?DEBUG,MGMT,OFF")
-        solicited = [t for t, x in pairs if x.startswith("[WDP] solicited")]
-        late = [round(t - t_en, 2) for t, x in pairs if x.startswith("[WDP] advert sent") and t - t_en >= 55.0
-                and not any(0.0 <= t - s <= 1.5 for s in solicited)]
+        # A solicit arms ONE advert, (number mod 16) x 40 ms later (wdpArmSolicitedAdvert): set aside only that one, the
+        # first advert after each '[WDP] solicited' line within 1.5 s. Setting aside every advert within 1.5 s of a
+        # solicit also dropped the periodic one when a solicit landed just before it - NaviCore's WCB_Client transmit
+        # watchdog solicits every 30 s (WCBClient 1.18.0); run 20261221-084901: solicited at 60.53 s, its advert at
+        # 60.64 s, the periodic advert at 60.97 s (expected 61.0) - and the test said there was none.
+        adverts = [t for t, x in pairs if x.startswith("[WDP] advert sent")]
+        answered = set()
+        for s in (t for t, x in pairs if x.startswith("[WDP] solicited")):
+            i = next((i for i, a in enumerate(adverts) if 0.0 <= a - s <= 1.5 and i not in answered), None)
+            if i is not None:
+                answered.add(i)
+        late = [round(a - t_en, 2) for i, a in enumerate(adverts) if a - t_en >= 55.0 and i not in answered]
         if not late:
             problems.append(f"W2 sent no unsolicited advert between 55 and {expect + 3:.0f} s after '[WDP] discovery enabled'")
         else:

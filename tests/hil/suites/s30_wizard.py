@@ -7,6 +7,7 @@ from hil.wcb import PULL_MAX, WCB, group_tokens
 from hil.wizard import run_unit_tests, run_wizard_test
 from suites.common import config_guard, link, marker, snapshot, token, usb_wcb
 from suites.s03_wcb import SEQ_ROW, _clear, _factory_reply, _grow, _grow_over
+from suites.s17_seq_inventory import STORES
 
 # For the WCB-WP20/21/40/41 block at the end of this file.
 import re
@@ -193,8 +194,12 @@ def _pull_full_store(bench, test_id, many):
             seqs = _fill_store(w, many)
             fill_s = round(time.monotonic() - t0)
             count, used, cap = _store_line(w)
-            if cap - used > (len(MANY_VALUE) + 8 if many else 49):
-                raise AssertionError(f"the fill stopped with {cap - used} of {cap} bytes free")
+            # Full is out of bytes or, on the 8 MB table's large store, at its count cap (SEQ_COUNT_MAX_LARGE, 1000):
+            # the shortest values reach the cap with ~110 KB still free (run 20261221-084901: 111776 of 122880).
+            most = STORES.get(cap, (None,))[0]
+            if cap - used > (len(MANY_VALUE) + 8 if many else 49) and count != most:
+                raise AssertionError(f"the fill stopped with {cap - used} of {cap} bytes free and {count} sequences"
+                                     f"{'' if most is None else f' (the cap is {most})'}")
             bench.note(f"{test_id}: W1's store full: {count} sequences, {used} of {cap} bytes ({len(seqs)} throwaway, "
                        f"filled in {fill_s} s)")
             run_wizard_test(bench, test_id, args={"seqs": seqs, "count": count, "bytes": used, "cap": cap},
@@ -212,7 +217,7 @@ def pull_full_store(bench):
 
 
 @test("wizard.pull_many_sequences", "The Wizard pulls W1 over USB with its sequence store full of the shortest sequences - the "
-      "most it holds, thousands - every one in the page, whole, and the pager counting them all; the store emptied and "
+      "most it holds: thousands on the small store, the 1000-sequence cap on the 8 MB table's large one - every one in the page, whole, and the pager counting them all; the store emptied and "
       "W1's own sequences saved back after", needs=["wcb1"])
 def pull_many_sequences(bench):
     _pull_full_store(bench, "wizard.pull_many_sequences", many=True)

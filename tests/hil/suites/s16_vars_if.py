@@ -604,8 +604,14 @@ def if_operators(bench):
     assert not bad, "; ".join(bad)
 
 
-@test("if.parse_quirks", "IF's right side is an integer literal only ('true' reads 0, '==' is '=' against 0); lowercase if and spaces work", needs=["wcb1"])
+def _not_a_value(value, cond):
+    return f"[VAR] IF: '{value}' in '{cond}' is not a number or true/false"
+
+
+@test("if.parse_quirks", "IF's right side is an int32 or true/false (1/0), anything else malformed: '==1' and a word print why and skip the command; lowercase if and spaces work", needs=["wcb1"])
 def if_parse_quirks(bench):
+    # storage-8mb ab8f2e0 (Travis's review): parseConditionValue replaced toInt(), which read 'true' as 0 and 'x==1'
+    # as x = toInt('=1') = 0, so IF,hilu==0 ran its command. A malformed term now fails the whole IF closed.
     s1 = link(bench, 1, "S1")
     w = usb_wcb(bench)
     bad = []
@@ -613,10 +619,13 @@ def if_parse_quirks(bench):
     try:
         w.run(";V,hilb,true")
         w.run(";V,hila,1")
-        sent, got, lines = _gated(w, s1, [("IF,hilb=true^;S1{t}", False), ("IF,hilb=1^;S1{t}", True), ("IF,hilb==1^;S1{t}", False),
-                                          ("IF,hilu==1^;S1{t}", True), ("if,hila=1^;S1{t}", True), ("IF, hila = 1 ^;S1{t}", True)])
+        sent, got, lines = _gated(w, s1, [("IF,hilb=true^;S1{t}", True), ("IF,hilb=1^;S1{t}", True), ("IF,hilu=false^;S1{t}", True),
+                                          ("IF,hilb==1^;S1{t}", False), ("IF,hilu==0^;S1{t}", False), ("IF,hila=yes^;S1{t}", False),
+                                          ("if,hila=1^;S1{t}", True), ("IF, hila = 1 ^;S1{t}", True)])
         bad += _arrivals(sent, got)
-        bad += [f"no {e!r}" for e in (f"[IF] hilb=true{FALSE}", f"[IF] hilb==1{FALSE}", "[IF] hilu==1 -> true", "[IF] hila=1 -> true",
+        bad += [f"no {e!r}" for e in ("[IF] hilb=true -> true", "[IF] hilu=false -> true", f"[IF] hilb==1{FALSE}",
+                                      _not_a_value("=1", "hilb==1"), f"[IF] hilu==0{FALSE}", _not_a_value("=0", "hilu==0"),
+                                      f"[IF] hila=yes{FALSE}", _not_a_value("yes", "hila=yes"), "[IF] hila=1 -> true",
                                       "[IF]  hila = 1 -> true") if e not in lines]
     finally:
         _clear(w, "hilb", "hila")

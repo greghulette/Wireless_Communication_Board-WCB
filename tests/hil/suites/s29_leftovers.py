@@ -117,7 +117,12 @@ def etm_char_legacy(bench):
     w = usb_wcb(bench)
     with config_guard(bench, 1):
         m = w.send("?ETMCHAR")
-        rec = w.dev.expect(r"Recommended ETM timeout: (\d+)ms", timeout=180, since=m)
+        # The refusals end the run at once (WCB.ino startETMChar): waiting 180 s for a recommendation after one hid the
+        # reason (run 20261221-084901: W1's largest free block was 2164 bytes, after a stalled WebSocket session).
+        rec = w.dev.expect(r"Recommended ETM timeout: (\d+)ms|\[ETM CHAR\] (Not enough memory to run: .*)|"
+                           r"\[ETM\] Characterization aborted: (.*)", timeout=180, since=m)
+        if rec.group(1) is None:
+            raise AssertionError(f"?ETMCHAR did not run: {rec.group(0).strip()}")
         time.sleep(1)
         lines = w.dev.since(m)
     phases, rows, phase = set(), 0, None

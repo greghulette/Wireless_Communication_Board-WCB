@@ -1824,6 +1824,17 @@ def ws_stalled_client_costs_nothing(bench):
                 ws.sock.close()
             except OSError:
                 pass
+            # Stay on W1's access point until W1 lets the session go. W1 closed the stuck client with a FIN queued
+            # behind the output the client never took (no SO_LINGER in the core's lwIP: WCB_WS.cpp wsClose), so only
+            # the Mac's RST, sent as this socket closes with bytes unread, frees that output at once. One lost RST and
+            # W1 holds it until TCP gives up, minutes later: run 20261221-084901 left with W1 at 9736 of 16912 bytes,
+            # and the next test's PC could not join W1's access point. While the PC is still here, W1's next
+            # retransmission or window probe draws another RST from the Mac; once the PC has left, nothing answers.
+            # The check below, after the PC has left, still fails a session that holds memory for good.
+            back_ap, last_ap, took_ap = _heap_back(w, heap0, within=60.0)
+            bench.note(f"ws.stalled_client_costs_nothing: with the PC still on W1's access point W1's free heap was "
+                       f"{last_ap} {took_ap:.0f} s after the client closed its socket"
+                       f"{'' if back_ap else ' - not back yet when the PC left'}")
     _left_clean(bench, w, problems)
     back, last, took_s = _heap_back(w, heap0)
     bench.note(f"ws.stalled_client_costs_nothing: W1's free heap {heap0} before the PC joined, {last} "
