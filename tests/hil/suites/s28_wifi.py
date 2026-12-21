@@ -1845,6 +1845,60 @@ def ws_stalled_client_costs_nothing(bench):
     assert not problems, "; ".join(problems)
 
 
+@test("ws.stuck_client_freed_when_station_leaves", "OPT-IN (wifi_pc): a WebSocket client that stops reading is closed as stuck, and its socket is left open as the PC leaves W1's access point, so no reset from it ever reaches W1. Once the last station has gone W1 says '[WS] reset N connection(s) left over when the last station left the access point', and its free heap is back within 3 KB of what it had before the PC joined", needs=["wcb1"], links=[], opt_in="wifi_pc")
+def ws_stuck_client_freed_when_station_leaves(bench):
+    """Full run 20261221-084901: ws.stalled_client_costs_nothing's client was closed as stuck (WS_STUCK_MS) with its FIN
+    queued behind output it never took, the Mac's reset to it was lost, and W1 held ~7 KB until a reboot more than 11
+    minutes later: the next five tests that join W1's access point failed, and ?ETMCHAR refused for memory. The core's
+    lwIP has no SO_LINGER, so a closed session's connection waits in FIN_WAIT_1 until the client's RST comes or TCP
+    gives up. This makes that loss certain: the socket stays open while the PC leaves, and closes only once it is on
+    another network. WCB_WS.cpp resetLeftovers (storage-8mb) aborts every connection on the access point's address
+    when the last station has left. Before it, W1 kept the memory and printed nothing."""
+    problems = []
+    w1 = usb_wcb(bench)
+    heap0 = _free_heap(w1)                                   # before the PC joins: what W1 has to come back to
+    ws, m_leave = None, None
+    try:
+        with _pc_on_w1_ap(bench, problems) as (w, ip, _):
+            ws = _ws_open_slow(ip, 2048)
+            assert ws is not None, f"could not open ws://{ip}/ws with a lease held"
+            _ws_quiet(ws, quiet=0.6, cap=4)
+            m = w.dev.mark()
+            _, full = _fill_until_dropped(w, m)              # the client reads nothing from here on
+            if not full:
+                raise Skip("the ?backup output never filled the client's window: no stuck close to test")
+            try:
+                w.dev.expect(r"^\[WS\] closed (\d+) client\(s\) that took no output for (\d+) s", timeout=16, since=m)
+            except AssertionError:
+                problems.append("W1 never closed the client that stopped reading (no '[WS] closed N client(s) that "
+                                "took no output' within 16 s of its window filling)")
+            time.sleep(1.0)
+            held = _free_heap(w)
+            bench.note(f"ws.stuck_client_freed_when_station_leaves: W1's free heap {heap0} before the PC joined, {held} "
+                       f"with the stuck client closed and its socket still open on the PC")
+            m_leave = w.dev.mark()                           # the PC leaves next, the socket still open
+        try:
+            hit = w1.dev.expect(r"^\[WS\] reset (\d+) connection\(s\) left over when the last station left the access "
+                                r"point", timeout=20, since=m_leave)
+            bench.note(f"ws.stuck_client_freed_when_station_leaves: W1 said '{hit.group(0).strip()}'")
+        except AssertionError:
+            problems.append("W1 did not reset the closed session's connection when the PC left (no '[WS] reset N "
+                            "connection(s) left over when the last station left the access point' within 20 s)")
+    finally:
+        if ws is not None:
+            try:
+                ws.sock.close()                              # on another network by now: its reset reaches nobody
+            except OSError:
+                pass
+    back, last, took_s = _heap_back(w1, heap0)
+    bench.note(f"ws.stuck_client_freed_when_station_leaves: W1's free heap {last} {took_s:.0f} s after the PC left")
+    if not back:
+        problems.append(f"20 s after the PC left W1's free heap is {last} bytes, not back within 3 KB of the {heap0} it "
+                        f"had before: the stuck client's connection still holds memory (the next client cannot join)")
+    _left_clean(bench, w1, problems)
+    assert not problems, "; ".join(problems)
+
+
 @test("wifi.ap_dhcp_no_gateway", "OPT-IN (wifi_pc): W1's access point hands the PC an address with no gateway, so the PC's default route stays where it was", needs=["wcb1"], links=[], opt_in="wifi_pc")
 def ap_dhcp_no_gateway(bench):
     """WCB-WP22 row 6 (wifi.ap_dhcp_no_gateway). wcbWifiStartAP (WCB_WiFi.cpp) clears the DHCP server's router option,

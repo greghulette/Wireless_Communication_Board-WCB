@@ -2552,3 +2552,11 @@ every s28 W1-access-point test passes (`20261007-142719`).
 unset), so the option was refused and every close was a FIN, or a reset only when the client's bytes were left unread.
 `wsClose` no longer sets it (WIFI_DESIGN.md §6a). What a vanished client never ACKed waits in lwIP until TCP gives up;
 the rest of this fix stands.
+
+**2026-12-21: what a closed session held, freed when the last station leaves (branch `storage-8mb`).** Full run
+`20261221-084901`: `ws.stalled_client_costs_nothing`'s client was closed as stuck with its FIN queued behind output it
+never took, the Mac's reset to it was lost, and W1 held ~7 KB for over 11 minutes, until a reboot; the next five tests
+that join W1's access point failed, and `?ETMCHAR` refused for memory. `closeSessionsOfLeftStations` now also calls
+`resetLeftovers`, which aborts every TCP connection on the AP's own address once no station is left (WIFI_DESIGN.md
+§6a). New HIL `ws.stuck_client_freed_when_station_leaves` makes the lost reset certain: the socket stays open while the
+PC leaves.

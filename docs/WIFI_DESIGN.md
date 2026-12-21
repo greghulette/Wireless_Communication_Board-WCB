@@ -286,8 +286,9 @@ place while the echo is still queued. A Windows client loses whatever it has not
 2-byte status code nearly every client sends, left unread, cost a Windows client the echo: it saw only a dropped
 connection (HIL `ws.ping_pong_and_close`, run `20261022-072416`), while the Mac read the echo before the reset. Every
 session closes through `close()` in `wsClose`: a FIN behind what the client has not ACKed yet, or a reset when the
-client's bytes are left unread. Nothing forces a reset: the core's lwIP is built without `SO_LINGER`
-(`CONFIG_LWIP_SO_LINGER` unset), so `setsockopt(SO_LINGER)` is refused.
+client's bytes are left unread. Nothing forces a reset at the close: the core's lwIP is built without `SO_LINGER`
+(`CONFIG_LWIP_SO_LINGER` unset), so `setsockopt(SO_LINGER)` is refused. The one forced reset comes later, when the AP's
+last station leaves (`resetLeftovers`, below).
 
 **A heap floor for console output** (`WS_HEAP_FLOOR`, 8 KB). Output handed to lwIP sits in its send buffer and the WiFi driver's dynamic TX buffers until the client ACKs it, and the driver takes a dynamic RX buffer from the same heap for every packet it receives. A client that stopped reading took W1 to 1.4 KB free: its window update could not be received, it was closed as stuck, and the heap stayed short long enough that the next client could not join. Below the floor `sinkPump` hands lwIP nothing more (PONG/CLOSE excepted). A close that httpd cannot queue (its control socket needs a little heap too) keeps the slot `closing` and is asked again every pass, instead of leaving the session open with its whole send buffer.
 
@@ -318,8 +319,15 @@ TCP send buffer (~5.7 KB) per session. So a hard send error closes the session (
 just the tee, and so does 10 s in which a client that owes output takes none of it (`WS_STUCK_MS`, reported as
 `[WS] closed N client(s) that took no output for 10 s`); and when the AP's last station leaves, every session from the
 AP's /24 is closed on the next `loop()`. The close is a FIN (see the CLOSE above), so what a vanished client never
-ACKed stays in lwIP until TCP's retransmissions give up on it; only the session, its slot and its place in the tee are
-let go at once. No send blocks `loop()` (see the sender above); httpd's own `send_wait_timeout` of 2 s now covers only
+ACKed stays in lwIP, the connection in FIN_WAIT_1, until the client's RST arrives or TCP gives up on it; only the
+session, its slot and its place in the tee are let go at once. A client that is still there sends that RST as its
+socket closes with W1's bytes unread. One that leaves first, or whose RST is lost, never does: nobody answers the
+retransmissions and window probes, and W1 held ~7 KB for over 11 minutes, until a reboot, with no new client able to
+join (HIL run `20261221-084901`). So when the AP's last station leaves, `resetLeftovers` also aborts every TCP
+connection on the AP's own address (`tcp_abort` under the TCP/IP core lock, which this core is built with), freeing
+what they hold at once, and prints `[WS] reset N connection(s) left over when the last station left the access point`
+from `loop()`. With no station left every one of them is dead; a socket still open on one fails as if the peer had
+reset it. HIL `ws.stuck_client_freed_when_station_leaves`. No send blocks `loop()` (see the sender above); httpd's own `send_wait_timeout` of 2 s now covers only
 its handshake replies.
 
 **AP address: the stock `192.168.4.1`. Do not call `softAPConfig()`.**
@@ -554,6 +562,7 @@ claim.
 
 | Date | Commit | Change |
 |---|---|---|
+| 2026-12-21 | branch `storage-8mb` | §6a: when the AP's last station leaves, every TCP connection on the AP's address is reset (`resetLeftovers`), freeing what a closed session still held for a client whose RST never came: a stuck client's ~7 KB stayed until a reboot in HIL run `20261221-084901`. |
 | 2026-10-23 | — | §4: out of remedies, a wedged board restarts itself, at most twice in a row (Greg: a wedged board is off the mesh anyway); `[MESH] this boot follows an automatic restart ...` says so after the boot. |
 | 2026-10-22 | — | §4: the stall and wedge watches measure time from a completion or first-try stamp with a signed difference (`msSince`, WCB_EspNow.cpp). Those stamps are written on other tasks and can be a ms after loop()'s `now`; the unsigned difference wrapped and printed `transmit stalled 4294967s` right after a wedge cleared (HIL run `20261022-123743`, all three `etm.tx_wedge_*` failed on it), and could have declared a healthy radio wedged. A cleared wedge also ends its stall, so its end is said once. |
 | 2026-10-22 | — | §6a, §7: a client's CLOSE is echoed with its status code and the session then closes with a FIN. `wsHandler` reads the CLOSE's payload first: left unread, it made lwIP close the socket with a reset right behind the echo, and a Windows client lost the echo unread (HIL `ws.ping_pong_and_close`, run `20261022-072416`, the PC; the Mac read it first). A frame part-way out is finished first when the socket takes it. `wsClose` no longer sets `SO_LINGER` 0: the core's lwIP is built without `SO_LINGER`, the option was always refused, and every close was already a FIN (or a reset over unread bytes) - so what a vanished client never ACKed waits for TCP to give up, not "freed at once" as #113 said. |

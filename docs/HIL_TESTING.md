@@ -244,7 +244,7 @@ checks run as `probe.device_links`, the third test of every run:
 | SBUS A: controller S5 -> NaviCore SBUS IN | `#L09`: fps at full rate, SBUS-24, no lost or failsafe flag | the controller's S5 TX to GPIO4, GND |
 | NaviCore J3 <-> Maestro 1 | `?MAE,GET,<first local slot>,0` answers a value | J3 TX (GPIO6) to the Maestro's RX, its TX to J3 RX (GPIO7), GND, power |
 | SBUS B -> Kyber -> MarcDuino -> W3 S5 | a pad button whose MarcDuino line is a WCB port command (button 3, `;w3;s3track1`): its text out that port's probe | read against the next row: the Kyber's MarcDuino TX to W3 S5 RX if the script went through, else SBUS B and the Kyber's power |
-| Kyber Maestro -> W3 S2 -> W1 S1 | a pad button that runs a Maestro 1 script (button 1): its `restartScript` on W1 S1's probe | the Kyber's Maestro TX to W3 S2 RX (GPIO7), GND |
+| Kyber Maestro -> W3 S2 -> W1 S1 | a pad button that runs a Maestro 1 script (button 1): its `restartScript` on W1 S1's probe | the Kyber's Maestro TX to W3 S2 RX (GPIO7), its one wire; GND (the MarcDuino link's) |
 
 Both Kyber rows come from one routed session (`KyberPad`), so W2's Maestro 2 may centre a servo (`hil/servos.py`). A
 link whose devices are not on the bench is skipped. The listen-only tap on the Kyber's MarcDuino TX (W3 S5, probe 4
@@ -299,7 +299,7 @@ no level shifters.
 | Probe 4 header | WCB3 port | Wires |
 |---|---|---|
 | S1 | S1 | GND–GND, WCB3 TX → probe RX, WCB3 RX → probe TX |
-| S2 | S2 (Kyber's Maestro port) | listen-only tap: GND, and WCB3 S2's TX line → probe RX. Probe TX not connected |
+| S2 | S2 (Kyber's Maestro port) | listen-only tap: GND, and WCB3 S2's TX line → probe RX (it reaches nothing else: no wire takes it to the Kyber). Probe TX not connected |
 | S3 | S3 | GND–GND, WCB3 TX → probe RX, WCB3 RX → probe TX |
 | S4 | S4 | GND–GND, WCB3 TX → probe RX, WCB3 RX → probe TX |
 | S5 | — | free (WCB3 S5 is the Kyber's MarcDuino input) |
@@ -313,8 +313,11 @@ wire and test alone.
 
 | Kyber | WCB3 | Wires | Setting on WCB3 |
 |---|---|---|---|
-| Maestro port | S2 | Kyber TX → W3 S2 RX, Kyber RX → W3 S2 TX, GND–GND | `?KYBER,LOCAL,S2`, then reboot it (the command says "Reboot required" and does not reboot) |
-| MarcDuino port | S5 | Kyber TX → W3 S5 RX, GND–GND | 9600, plain text: nothing to set |
+| Maestro port | S2 | one wire: Kyber TX → W3 S2 RX (pad 4) | `?KYBER,LOCAL,S2`, then reboot it (the command says "Reboot required" and does not reboot) |
+| MarcDuino port | S5 | two wires: Kyber TX → W3 S5 RX, GND–GND | 9600, plain text: nothing to set |
+
+Three wires in all (Greg, 2026-12-20). The MarcDuino port's GND is the Kyber's only ground to WCB3, and the Maestro
+link has no return line: WCB3 S2's TX goes only to probe 4's listen-only tap.
 
 - **The Kyber's outputs are 5 V.** Greg wires 5 V devices straight to WCB RX pins and has never had a problem
   (2026-10-05). That is above the ESP32-S3 datasheet's absolute maximum (VDD + 0.3 V), so a level shifter is the
@@ -339,7 +342,7 @@ wire and test alone.
     Maestro 2 through W3. Set both to 0 on the bench, or power it on only between runs.
   - *Skip Script if One Already Running* (and the *Expert* script-blocking options, default on) send the Maestro a
     script-status query and read the reply, so they need W3 S2 TX → Kyber RX wired; through W3 the reply comes back
-    from the remote Maestro over the mesh. Without the return line they wait briefly, then fail open.
+    from the remote Maestro over the mesh. This bench has no return line, so they wait briefly, then fail open.
   - *Random Events* fire on a timer only when a Random On/Off RC channel is assigned and switched on: none on a bench
     with no receiver.
   - Its USB is a CP210x. Plugged into the PC, its serial monitor forwards MarcDuino commands verbatim to the body
@@ -1711,6 +1714,7 @@ that must time a step with the bench asks the harness through a bridge hook (§5
 
 | Date | Commit | Change |
 |---|---|---|
+| 2026-12-21 | branch `storage-8mb` | **A stuck client's leftover memory, and the Kyber's real wiring (Greg: "Yeah for 1-4").** New `ws.stuck_client_freed_when_station_leaves` (s28, `wifi_pc`): a client that stops reading is closed as stuck and its socket left open while the PC leaves W1's access point, so its reset never reaches W1; W1 must print `[WS] reset N connection(s) left over when the last station left the access point` and have its heap back within 3 KB (firmware `resetLeftovers`, WIFI_DESIGN.md §6a). `bench.json` (`kyber:MAESTRO`, `kyber:MARCDUINO`, `port_devices` W3S2) and §2 now describe the Kyber as Greg wired it: ONE Maestro wire (Kyber TX to W3 S2 RX), the MarcDuino link's TX and GND, and that GND the Kyber's only ground to WCB3; W3 S2's TX reaches only probe 4's tap. |
 | 2026-12-21 | branch `storage-8mb` | **Full run on the storage-8mb images: 1,465 PASS / 15 FAIL / 34 SKIP in 7:17:19** (`20261221-084901`; W1-W3 on `4a16830`, W1 with the 8 MB table and the `wcbfs` store, W2 and W3 with the small one; the registry less `led.pin_moves_camera`, which Greg left out). Greg excused 36 for this run, all on two bench wires that were down before the flash: WCB2 S1's probe tap reads no live line, and the Kyber's Maestro TX reaches W3 S2 with no bytes while its MarcDuino wire works (34 skips, `probe.device_links`, `kyber.device_pad_maestro`). The other 13 passed on re-run (`20261221-160902` 12/12, `20261221-161539` 1/1). Fixed: `if.parse_quirks` follows `ab8f2e0`'s strict IF values (an int32 or true/false; `==1` and a word print `[VAR] IF: '<v>' in '<cond>' is not a number or true/false` and skip the command). `wdp.advert_stagger_by_number` sets aside only the one advert each `[WDP] solicited` arms: NaviCore's transmit watchdog solicited 0.4 s before W2's periodic advert, and the old 1.5 s window threw both away. `_pull_full_store` (`wizard.pull_many_sequences`) accepts a fill that stops at the large store's 1,000-sequence cap with 111,776 of 122,880 bytes free (`STORES`, s17). `etm.char_legacy` fails at once on the firmware's refusal line instead of waiting 180 s for a recommendation. `ws.stalled_client_costs_nothing` also notes W1's free heap while the PC is still on W1's access point: in the full run W1's reset to the departed client was lost, and with no `SO_LINGER` lwIP kept the session's unsent data (about 7 KB) until a reboot more than 11 minutes later, so the next tests that join W1's access point (`wifi.ap_dhcp_no_gateway`, `ws.ota_chunk`, `ws.token_signed_out`, `ws.token_wrong_closes`, `ws.token_signs_in`) failed, and `?ETMCHAR` refused on a 2,164-byte largest block; alone the heap came back at once. Firmware issue, not from this branch; a fix is offered, not built. `wizard.parser`: NaviCore's `config_tool/cmdlib/wcb` took the Wizard's four `;R` commands (NaviCore `20aa209`, not pushed). `ncwifi.pc_joins_ws_ping` (no PONG within 4 s) and `backup.one_line_restore` (one 16-character token of the 250 dropped with `Out of memory`, 7 s after a reboot) passed unchanged; storage-8mb has 506 B more static RAM than `c641e3d` (288 B of `;R` slots, PR #21's 188 B held HCR line), so that chain runs closer to the edge than in October. |
 | 2026-12-06 | branch `storage-8mb` | **`?STOP` ends repeats.** New `seq.repeat_qstop` (s07): a typed `?STOP` ends two repeats, a `?STOP` in a sequence run with `;C<key>,L` ends a third, and a repeated sequence's own `?STOP` leaves its repeat running to its most passes. Skips on firmware without `;R`. Not run on the bench. |
 | 2026-12-06 | `ab8f2e0` (branch `storage-8mb`) | **Travis's review of the branch.** `seq.repeat_refused` adds `UNTIL,hilrc==1` (refused: `=1` is not a number), `UNTIL,hilrc<true` (true reads as 1, so it already holds), and a repeat of at most 1 pass whose pass starts another (refused although the repeat's slot is free by then). `seq.clear_all_empty_hash` expects `stored_cmds` to keep 2 entries on the large store (`seq_mig_done` and the stamp `seq_big_gen`), 1 on the small; `seq.get_internal_keys` checks `seq_big_gen` is reserved. New no-board `wizard.flasher_fake_8mb_mismatch`: the matching bootloader for a board on the 8 MB table behind a 4 MB one, and app-only when a listed 8 MB file fails to download; `wizard.flasher_fake_8mb_table`'s boards now carry real bootloader headers (8 MB). Builder unit test for `sbCondProblem`. No-board specs and unit tests pass; nothing here ran on the bench. Untested by any suite: a repeat's pass waiting for queue room, and the stamp clearing `wcbfs` after a clear made on min_spiffs. |

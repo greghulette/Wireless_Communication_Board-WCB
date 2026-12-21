@@ -760,7 +760,10 @@ replaced by it.
 - Starting a key that is repeating restarts it, with the new interval and count. A second press of
   "retract" restarts the poll.
 - At most 4 run at once (`SEQ_REPEAT_SLOTS`); a fifth is refused. A reboot ends them all: they
-  live in RAM only.
+  live in RAM only. The four slots (288 bytes) are taken from the heap by the first `;R` that needs
+  one and given back when the last repeat ends, so a board that is not repeating carries none of it;
+  with no heap for them, `;R` says `[REPEAT] Not enough memory for the repeat slots` and starts
+  nothing.
 
 **Refused, with one line, starting nothing:** a sequence the store does not have, an interval or
 count out of range, an `UNTIL` that is not a condition, an `UNTIL` that already holds (`no

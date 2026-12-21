@@ -8,6 +8,9 @@
 #include <esp_heap_caps.h>
 #include <freertos/semphr.h>
 #include <lwip/sockets.h>     // close() — the session-close hook owns the fd; send(MSG_DONTWAIT) — the sender
+#include <lwip/tcpip.h>       // LOCK_TCPIP_CORE — resetting a left station's leftover connections (resetLeftovers)
+#include <lwip/tcp.h>
+#include <lwip/priv/tcp_priv.h>   // tcp_active_pcbs
 
 // Provided by WCB.ino. Note the NON-CONST reference — the dispatcher may rewrite
 // the line in place, so it cannot be handed a temporary.
@@ -96,6 +99,7 @@ static uint32_t sinkDrops    = 0;     // whole lines dropped; reported from loop
 static uint32_t cmdDrops     = 0;     // commands refused at the queue
 static uint32_t stuckCloses  = 0;     // clients closed by WS_STUCK_MS; reported from loop()
 static uint32_t signinCloses = 0;     // clients closed by WS_SIGNIN_MS; reported from loop()
+static uint32_t leftResets   = 0;     // connections reset when the last station left the AP; reported from loop()
 // The loop task, captured the first time wcbWsService() runs. wcbWsSinkWrite() may
 // only flush inline while running on THIS task — see the note there.
 static TaskHandle_t sinkLoopTask = nullptr;
@@ -480,7 +484,8 @@ static bool sinkPump() {
       // Close the session, not just leave the tee: a session left open holds its unsent output in lwIP (up to a
       // whole TCP send buffer, ~5.7 KB) for as long as TCP retries a peer that has gone, and two or three such
       // sessions emptied W1's AP-mode heap until no new client could connect (HIL tracker #113). Closed, what the
-      // client never ACKed still waits in lwIP until TCP gives up on it (wsClose: there is no forced reset).
+      // client never ACKed still waits in lwIP until TCP gives up on it, or the last station leaves the access point
+      // (resetLeftovers): wsClose has no forced reset.
       if (!alive) txClose(c);
       else if (c.byeAt && now - c.byeAt >= WS_BYE_WAIT_MS) txClose(c);   // a failed sign-in that did not echo
       else if (txOwes(c) && now - c.lastTook >= WS_STUCK_MS) { stuckCloses++; txClose(c); }
@@ -773,6 +778,7 @@ static esp_err_t wsHandler(httpd_req_t *req) {
 // CLOSE). There is no forced reset: this file set SO_LINGER 0 here from 2026-10-07 to reset every close (#113), but the
 // core's lwIP is built without SO_LINGER (CONFIG_LWIP_SO_LINGER unset, LWIP_SO_LINGER 0 in lwipopts.h), so the option
 // was refused and every close was already this one. A reset would also throw away the CLOSE echo a client has not read.
+// What a closed session still owes a station that has left is freed when the last station goes (resetLeftovers).
 static void wsClose(httpd_handle_t /*hd*/, int sockfd) {
   accRelease(sockfd);
   sinkDrop(sockfd);
@@ -788,6 +794,35 @@ static void wsClose(httpd_handle_t /*hd*/, int sockfd) {
 static volatile bool apStationLeft = false;
 
 static void onApStationLeft(arduino_event_id_t, arduino_event_info_t) { apStationLeft = true; }
+
+// Reset every TCP connection on the access point's own address: called once the last station has left, when every
+// one of them is dead. A session closed before then - above all one closed as stuck, its FIN queued behind output the
+// client never took - is no longer httpd's: its connection sits in lwIP in FIN_WAIT_1, holding that output, and goes
+// only when the client's RST arrives or TCP gives up on it. The client's socket sends that RST as it closes; one that
+// leaves first, or whose RST is lost, never reaches W1, and with nobody to answer the retransmissions and window
+// probes W1 held ~7 KB for over 11 minutes, until a reboot, and no new client could join (HIL run 20261221-084901,
+// ws.stalled_client_costs_nothing; ws.stuck_client_freed_when_station_leaves). tcp_abort is the RST lwIP would act on:
+// it frees the connection at once, and a socket still open on one (a live session txClose has not seen closed yet)
+// fails like one the peer reset. Under the TCP/IP core lock, which this core is built with (CONFIG_LWIP_TCPIP_CORE_
+// LOCKING): never call it holding txLock. Returns how many it reset.
+static unsigned resetLeftovers(const IPAddress &ap) {
+  ip4_addr_t own;
+  IP4_ADDR(&own, ap[0], ap[1], ap[2], ap[3]);
+  unsigned n = 0;
+  LOCK_TCPIP_CORE();
+  for (struct tcp_pcb *pcb = tcp_active_pcbs, *next; pcb; pcb = next) {
+    next = pcb->next;                                   // tcp_abort frees pcb and takes it off the list
+    const ip_addr_t *a = &pcb->local_ip;
+    bool mine = false;
+    if (IP_IS_V4(a)) mine = ip4_addr_cmp(ip_2_ip4(a), &own);
+#if LWIP_IPV6
+    else if (IP_IS_V6(a) && ip6_addr_isipv4mappedipv6(ip_2_ip6(a))) mine = ip_2_ip6(a)->addr[3] == ip4_addr_get_u32(&own);
+#endif
+    if (mine) { tcp_abort(pcb); n++; }
+  }
+  UNLOCK_TCPIP_CORE();
+  return n;
+}
 
 static void closeSessionsOfLeftStations() {
   if (!apStationLeft) return;
@@ -810,6 +845,7 @@ static void closeSessionsOfLeftStations() {
       txClose(tx[i]);
   }
   xSemaphoreGive(txLock);
+  leftResets += resetLeftovers(ap);
 }
 
 // ---- Lifecycle ------------------------------------------------------------
@@ -909,7 +945,7 @@ void wcbWsService() {
   // print would block the wrong task. Summed, at most once a second: while a client
   // is stalled nearly every pass that prints drops something for it.
   static uint32_t lastReportMs = 0;
-  if ((sinkDrops || cmdDrops || stuckCloses || signinCloses) && millis() - lastReportMs >= 1000) {
+  if ((sinkDrops || cmdDrops || stuckCloses || signinCloses || leftResets) && millis() - lastReportMs >= 1000) {
     lastReportMs = millis();
     sinkReporting = true;
     if (sinkDrops) { uint32_t n = sinkDrops; sinkDrops = 0;
@@ -922,6 +958,9 @@ void wcbWsService() {
     if (signinCloses) { uint32_t n = signinCloses; signinCloses = 0;
                         Serial.printf("[WS] closed %u client(s) that did not sign in within %u s\n", (unsigned)n,
                                       (unsigned)(WS_SIGNIN_MS / 1000)); }
+    if (leftResets) { uint32_t n = leftResets; leftResets = 0;
+                      Serial.printf("[WS] reset %u connection(s) left over when the last station left the access "
+                                    "point\n", (unsigned)n); }
     sinkReporting = false;
   }
 

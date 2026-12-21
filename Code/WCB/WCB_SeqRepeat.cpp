@@ -4,6 +4,7 @@
 #include "WCB_SeqStore.h"    // seqStoreGet / seqStoreError
 #include "WCB_Variables.h"   // evaluateIfCondition: UNTIL is IF's syntax
 #include "WCB_PWM.h"         // pwmRebootPending
+#include <new>               // std::nothrow
 
 extern volatile bool rebootPending;     // WCB.ino: a restart waits for the queue to go quiet (CLAUDE.md rule 11)
 extern volatile bool restartImminent;   // WCB.ino: ... and once it is imminent nothing new is queued
@@ -24,7 +25,24 @@ struct Repeat {
   unsigned need = 0;       // queue slots the body took at its last try (0: not known yet, or a timed body)
   bool     waiting = false;   // a due pass is waiting for that much room
 };
-Repeat reps[SEQ_REPEAT_SLOTS];
+// The slots live on the heap from the first ;R that needs one until the last repeat ends (releaseIfIdle): held
+// statically they were 288 B of RAM gone on every board, repeating or not - storage-8mb's static RAM grew 506 B, and a
+// 250-token one-line restore dropped a command on 'Out of memory' once (HIL run 20261221-084901). An empty range until
+// then, so every loop below walks nothing. Loop task only, like the rest of this file.
+struct Slots {
+  Repeat *p = nullptr;
+  Repeat *begin() const { return p; }
+  Repeat *end() const { return p ? p + SEQ_REPEAT_SLOTS : p; }
+};
+Slots reps;
+
+void releaseIfIdle() {   // never from inside a loop over reps
+  if (!reps.p) return;
+  for (const Repeat &r : reps)
+    if (r.used) return;
+  delete[] reps.p;
+  reps.p = nullptr;
+}
 volatile bool stopAllAsked = false;   // a ?STOP read off the loop task (seqRepeatOnStop), for the next service
 
 const char *USAGE = "[REPEAT] Use ;R<key>,<ms>,<max>[,UNTIL,<condition>] to repeat a stored sequence, ;R<key>,STOP or "
@@ -241,6 +259,13 @@ void seqRepeatCommand(const String &message, int sourceID) {
     }
   }
   const bool restart = r != nullptr;
+  if (!r && !reps.p) {
+    reps.p = new (std::nothrow) Repeat[SEQ_REPEAT_SLOTS];
+    if (!reps.p) {
+      Serial.printf("[REPEAT] Not enough memory for the repeat slots - '%s' not started.\n", key.c_str());
+      return;
+    }
+  }
   if (!r)
     for (Repeat &s : reps)
       if (!s.used) {
@@ -335,4 +360,5 @@ void seqRepeatService() {
     r.nextAt += r.everyMs;
     if ((int32_t)(millis() - r.nextAt) >= 0) r.nextAt = millis() + r.everyMs;   // late or held: no catching up
   }
+  releaseIfIdle();
 }
