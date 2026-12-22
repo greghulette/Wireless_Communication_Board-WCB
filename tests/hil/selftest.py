@@ -13884,6 +13884,63 @@ def t_realtek_pick_rescans(tmp):
 TESTS += [t_realtek_pick_rescans]        # the Realtek menu's rescan for a network it does not list yet (D82)
 
 
+def t_realtek_move_reclicks(tmp):
+    """hil/wlan.py _realtek_move against a scripted adapter: a click after which the access point the adapter was on
+    still answers did not take, so the next click comes at once and its failure is said ('still answered'); a move
+    whose first click did nothing and second joined is proved after 2 clicks (the full run's 43.5 s first move, run
+    20261221-084901); three clicks that all did nothing give up after 3, each said; two that left the old access point
+    but were never proved give up after 2, with identify's reason; an adapter on no access point is clicked once and
+    proved; one already on the board asked for (the same 192.168.4.1 answering on both sides) is proved without a
+    wait. The message names no network (run 20261221-210639's ws.line_framing)."""
+    from hil import wlan as L
+    saved = (L.realtek_pick, L.reach_wait, L._realtek_left, L.ipv4, L.time.sleep, L.REALTEK_JOIN_S)
+    st = {"on": None, "took": False, "effects": []}
+    picks = []
+
+    def pick(ssid, whose):
+        picks.append(ssid)
+        effect = st["effects"].pop(0) if st["effects"] else None
+        st["took"] = effect is not None
+        if effect is not None:
+            st["on"] = effect
+
+    def identify(name):
+        return None if st["on"] == "W1" else f"a ;S0 marker never came out on W1's console (on {st['on']})"
+
+    def move(start, effects):
+        st.update(on=start, took=False, effects=list(effects))
+        picks.clear()
+        return L._realtek_move(None, "en6", "WCB1", "W1's", ("192.168.4.1", 80), identify)
+
+    try:
+        L.realtek_pick = pick
+        L.reach_wait = lambda host, port=80, timeout=0, step=1.0: 0.0 if st["on"] else None
+        L._realtek_left = lambda reach, timeout=0: st["took"]
+        L.ipv4 = lambda name: ["192.168.4.2"] if st["on"] else []
+        L.time.sleep = lambda s: None
+        L.REALTEK_JOIN_S = 0.2
+        took, said = move("NC", [None, "W1"])
+        assert took is not None and said is None and picks == ["WCB1", "WCB1"], (took, said, picks)
+        took, said = move("NC", [None, None, None])
+        assert took is None and len(picks) == L.REALTEK_CLICKS, (took, said, picks)
+        assert said.count("still answered") == 3 and said.startswith("click 1:") and "click 3:" in said, said
+        took, said = move("NC", ["W2", "W2"])
+        assert took is None and picks == ["WCB1", "WCB1"], (took, said, picks)
+        assert said.count("left the access point it was on, then not proved") == 2 and "(on W2)" in said, said
+        took, said = move(None, ["W1"])
+        assert took is not None and said is None and picks == ["WCB1"], (took, said, picks)
+        took, said = move("W1", [None])
+        assert took is not None and said is None and picks == ["WCB1"], (took, said, picks)
+        took, said = move("NC", [None, "W2", "W2"])
+        assert took is None and len(picks) == 3 and said.count("still answered") == 1, (took, said, picks)
+        assert "WCB1" not in said, said
+    finally:
+        (L.realtek_pick, L.reach_wait, L._realtek_left, L.ipv4, L.time.sleep, L.REALTEK_JOIN_S) = saved
+
+
+TESTS += [t_realtek_move_reclicks]       # a Realtek click that left the adapter where it was gets another at once
+
+
 def t_serial_open_timeout(tmp):
     """hil/serialdev.py _open_port against a scripted open that hangs (WCB1's CH343, run 20261008-073116): it raises
     after OPEN_TIMEOUT_S with last_error_at set, and a second open while the first is still stuck raises at once
