@@ -11,6 +11,10 @@
 #include <lwip/tcpip.h>       // LOCK_TCPIP_CORE — resetting a left station's leftover connections (resetLeftovers)
 #include <lwip/tcp.h>
 #include <lwip/priv/tcp_priv.h>   // tcp_active_pcbs
+#include <lwip/api.h>
+extern "C" {   // sockets_priv.h declares lwip_socket_dbg_get_socket after its own extern "C" block ends
+#include <lwip/priv/sockets_priv.h>   // lwip_socket_dbg_get_socket - a client's share of lwIP's send queue (tcpQueued)
+}
 
 // Provided by WCB.ino. Note the NON-CONST reference — the dispatcher may rewrite
 // the line in place, so it cannot be handed a temporary.
@@ -62,14 +66,16 @@ static const uint32_t WS_STUCK_MS     = 10000;
 // up and a PC on it W1 has 14-18 KB; the floor leaves the radio and the rest of the firmware about 8 KB of it. PONG and
 // CLOSE frames are a few bytes and pass it.
 static const size_t   WS_HEAP_FLOOR   = 8192;
-// The floor holds AFTER a send, not just before it: one send() is handed only what leaves WS_HEAP_FLOOR free once lwIP
-// has allocated for it. lwIP takes more than the bytes themselves - with TCP_OVERSIZE_MSS (this core's setting) a new
-// segment's buffer is a whole MSS, 1436 bytes plus headers, however few bytes start it - so WS_SEND_SLACK is kept back
-// on top. Checked only before each send, a 2 KB frame went out whole at 8.2 KB free, and with ?backup's own work and
-// the driver's copies of the frames going out a stalled client took W1 to 924 bytes free (HIL run 20261221-210639,
-// ws.stuck_client_freed_when_station_leaves). A send waits until the rest of the frame, or WS_SEND_MIN of it, fits.
-static const size_t   WS_SEND_SLACK   = 1600;
-static const size_t   WS_SEND_MIN     = 256;
+// What one client may have in lwIP's send queue - handed over and not yet ACKed - in bytes and in buffers: two full
+// segments. The floor is checked when a send is made, but a client that stops reading keeps what it was sent until it
+// is closed: up to the whole TCP_SND_BUF (5,744 bytes on this core, ~6.5 KB of heap with the segments' own buffers),
+// and with ?backup's buffers on top (4.1 KB, measured on W1 with no station) and the driver's copies of what was going
+// out, a stuck client took W1 to 1,832 bytes free (HIL run 20261222-083010, ws.stuck_client_reset_at_close). A cap on
+// the free heap at each send did not change that low (1,896 without it, run 20261221-214547) and held a client's output
+// back while its window was still open. Two segments a round trip is far more than console output needs, keeps the
+// peer's delayed ACK from waiting on a lone segment, and caps what a stuck client holds at about 3 KB.
+static const size_t   WS_TCP_QUEUE_CAP  = 2 * 1436;     // two MSS (CONFIG_LWIP_TCP_MSS)
+static const uint16_t WS_TCP_QUEUE_BUFS = 4;            // TCP_OVERSIZE_MSS: a small write can take a whole MSS buffer
 // THE TOKEN (WCB_WS.h; docs/WIFI_DESIGN.md §7):
 //   WS_AUTH_LOCKOUT_MS - after a failed ?AUTH every ?AUTH, on any session, fails for this long: a guess a second.
 //   WS_BYE_WAIT_MS - a session whose ?AUTH failed is sent [AUTH:FAIL] and a CLOSE, then given this long to echo the
@@ -332,17 +338,39 @@ static size_t utf8SafeLen(const char *b, size_t n) {
   return n;
 }
 
+// What lwIP holds for this socket - bytes handed over and not yet ACKed (sent or not), and the buffers they are in ->
+// true; false when it has no TCP connection, and then send() says what became of it. txLock held, so the fd cannot be
+// closed meanwhile (wsClose); the core lock keeps the tcpip thread from freeing the pcb under the read. send() takes
+// the same lock under txLock, so the order is the one the sender always used.
+static bool tcpQueued(int fd, size_t &bytes, uint16_t &bufs) {
+  bool ok = false;
+  LOCK_TCPIP_CORE();
+  struct lwip_sock *s = lwip_socket_dbg_get_socket(fd);
+  if (s && s->conn && NETCONNTYPE_GROUP(netconn_type(s->conn)) == NETCONN_TCP && s->conn->pcb.tcp) {
+    const struct tcp_pcb *pcb = s->conn->pcb.tcp;
+    const size_t room = tcp_sndbuf(pcb);
+    bytes = room < TCP_SND_BUF ? TCP_SND_BUF - room : 0;
+    bufs = tcp_sndqueuelen(pcb);
+    ok = true;
+  }
+  UNLOCK_TCPIP_CORE();
+  return ok;
+}
+
 // Writes what the socket takes NOW of buf[sent..len). False only when the session is dead. "No room" and "no
 // memory" are not dead: with the access point up W1's heap runs within a few hundred bytes of empty (#111), and lwIP
 // then refuses a segment (ENOMEM) that it takes a moment later - the old blocking send closed a live client on it.
 static bool txSome(WsTx &c, const uint8_t *buf, size_t len, size_t &sent, uint32_t now, bool gated = true) {
   while (sent < len) {
     size_t n = len - sent;
-    if (gated) {                                   // later, unless it leaves WS_HEAP_FLOOR free after the send
-      const size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_8BIT);
-      const size_t room = freeNow > WS_HEAP_FLOOR + WS_SEND_SLACK ? freeNow - WS_HEAP_FLOOR - WS_SEND_SLACK : 0;
-      if (room < (n < WS_SEND_MIN ? n : WS_SEND_MIN)) return true;
-      if (n > room) n = room;
+    if (gated) {
+      if (heap_caps_get_free_size(MALLOC_CAP_8BIT) < WS_HEAP_FLOOR) return true;   // later (WS_HEAP_FLOOR)
+      size_t queued;
+      uint16_t bufs;
+      if (tcpQueued(c.fd, queued, bufs)) {         // later, until ACKs bring it under WS_TCP_QUEUE_CAP
+        if (queued >= WS_TCP_QUEUE_CAP || bufs >= WS_TCP_QUEUE_BUFS) return true;
+        if (n > WS_TCP_QUEUE_CAP - queued) n = WS_TCP_QUEUE_CAP - queued;
+      }
     }
     const int r = send(c.fd, buf + sent, n, MSG_DONTWAIT);
     if (r > 0) { sent += (size_t)r; c.lastTook = now; continue; }

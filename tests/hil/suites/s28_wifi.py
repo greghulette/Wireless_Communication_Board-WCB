@@ -1845,7 +1845,7 @@ def ws_stalled_client_costs_nothing(bench):
     assert not problems, "; ".join(problems)
 
 
-STUCK_LOW_OK = 4096   # W1's free heap may not fall below this while a client is stuck (WCB_WS.cpp WS_SEND_SLACK)
+STUCK_LOW_OK = 4096   # W1's free heap may not fall below this while a client is stuck (WCB_WS.cpp WS_TCP_QUEUE_CAP)
 STUCK_FEED_S = 2.0          # after the first drop, a ?backup this often keeps W1 owing the stuck client output
 STUCK_CLOSE_WAIT_S = 45.0   # the Mac's socket took ~40 KB before its window shut (run 20261014-021636), then 10 s
 
@@ -1863,9 +1863,11 @@ def ws_stuck_client_reset_at_close(bench):
     minutes later. resetLeftovers (e72753b) freed it when the last station left the access point - W1 at 6352 bytes
     with the closed session's socket still open, 17044 once the PC left (run 20261221-210639, this test's first form,
     ws.stuck_client_freed_when_station_leaves) - and the fill took W1 to 924 bytes free on the way. WCB_WS.cpp now
-    resets a stuck session's connection at its close (resetStuckConns) and keeps WS_HEAP_FLOOR free after each send
-    (WS_SEND_SLACK). The socket stays open until the PC has left, so no reset from it ever reaches W1. Every reading
-    notes free heap / min since boot."""
+    resets a stuck session's connection at its close (resetStuckConns), and a client may have at most two segments
+    in lwIP's send queue (WS_TCP_QUEUE_CAP): on f8f29d3 the reset held (16420 bytes free 1 s after the close, 16064
+    joined) but a free-heap cap at each send did not keep the low up - 1832, the whole send buffer held for the stuck
+    client plus ?backup's own 4.1 KB (run 20261222-083010). The socket stays open until the PC has left, so no reset
+    from it ever reaches W1. Every reading notes free heap / min since boot."""
     problems, phases, low_joined, low_stall = [], [], None, None
     w1 = usb_wcb(bench)
     bm = w1.reboot()
@@ -1934,7 +1936,7 @@ def ws_stuck_client_reset_at_close(bench):
     # test's to judge - so only a low that fell further between the join and 1 s after the stuck close counts.
     if low_stall is not None and low_joined is not None and low_stall < low_joined and low_stall < STUCK_LOW_OK:
         problems.append(f"W1's free heap fell to {low_stall} bytes with the client stuck (from {low_joined} after the "
-                        f"join): at least {STUCK_LOW_OK} must stay free (WCB_WS.cpp WS_HEAP_FLOOR, WS_SEND_SLACK)")
+                        f"join): at least {STUCK_LOW_OK} must stay free (WCB_WS.cpp WS_TCP_QUEUE_CAP)")
     _left_clean(bench, w1, problems)
     assert not problems, "; ".join(problems)
 
