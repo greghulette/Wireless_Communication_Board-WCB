@@ -62,6 +62,14 @@ static const uint32_t WS_STUCK_MS     = 10000;
 // up and a PC on it W1 has 14-18 KB; the floor leaves the radio and the rest of the firmware about 8 KB of it. PONG and
 // CLOSE frames are a few bytes and pass it.
 static const size_t   WS_HEAP_FLOOR   = 8192;
+// The floor holds AFTER a send, not just before it: one send() is handed only what leaves WS_HEAP_FLOOR free once lwIP
+// has allocated for it. lwIP takes more than the bytes themselves - with TCP_OVERSIZE_MSS (this core's setting) a new
+// segment's buffer is a whole MSS, 1436 bytes plus headers, however few bytes start it - so WS_SEND_SLACK is kept back
+// on top. Checked only before each send, a 2 KB frame went out whole at 8.2 KB free, and with ?backup's own work and
+// the driver's copies of the frames going out a stalled client took W1 to 924 bytes free (HIL run 20261221-210639,
+// ws.stuck_client_freed_when_station_leaves). A send waits until the rest of the frame, or WS_SEND_MIN of it, fits.
+static const size_t   WS_SEND_SLACK   = 1600;
+static const size_t   WS_SEND_MIN     = 256;
 // THE TOKEN (WCB_WS.h; docs/WIFI_DESIGN.md §7):
 //   WS_AUTH_LOCKOUT_MS - after a failed ?AUTH every ?AUTH, on any session, fails for this long: a guess a second.
 //   WS_BYE_WAIT_MS - a session whose ?AUTH failed is sent [AUTH:FAIL] and a CLOSE, then given this long to echo the
@@ -329,8 +337,14 @@ static size_t utf8SafeLen(const char *b, size_t n) {
 // then refuses a segment (ENOMEM) that it takes a moment later - the old blocking send closed a live client on it.
 static bool txSome(WsTx &c, const uint8_t *buf, size_t len, size_t &sent, uint32_t now, bool gated = true) {
   while (sent < len) {
-    if (gated && heap_caps_get_free_size(MALLOC_CAP_8BIT) < WS_HEAP_FLOOR) return true;   // later (WS_HEAP_FLOOR)
-    const int r = send(c.fd, buf + sent, len - sent, MSG_DONTWAIT);
+    size_t n = len - sent;
+    if (gated) {                                   // later, unless it leaves WS_HEAP_FLOOR free after the send
+      const size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+      const size_t room = freeNow > WS_HEAP_FLOOR + WS_SEND_SLACK ? freeNow - WS_HEAP_FLOOR - WS_SEND_SLACK : 0;
+      if (room < (n < WS_SEND_MIN ? n : WS_SEND_MIN)) return true;
+      if (n > room) n = room;
+    }
+    const int r = send(c.fd, buf + sent, n, MSG_DONTWAIT);
     if (r > 0) { sent += (size_t)r; c.lastTook = now; continue; }
     if (r == 0) return true;
     const int e = errno;
@@ -390,6 +404,81 @@ static void closeEcho(int fd, const uint8_t *code, size_t codeLen) {
 static void txTryClose(WsTx &c) {
   const esp_err_t e = wsServer ? httpd_sess_trigger_close(wsServer, c.fd) : ESP_ERR_NOT_FOUND;
   if (e == ESP_OK || e == ESP_ERR_NOT_FOUND) txReset(c, -1);   // httpd will close it (wsClose finds no slot), or did
+}
+
+// ---- A session closed as stuck is reset, not closed with a FIN -------------
+// httpd closes a session with close(), and lwIP queues the FIN behind whatever output the client has not taken. For a
+// session closed as stuck (WS_STUCK_MS) that is all of it - the client is not reading - so its connection sat in
+// FIN_WAIT_1 holding the output (W1 had ~10 KB less free: HIL run 20261221-210639) until the client's RST came, the last
+// station left the access point (resetLeftovers), or TCP gave up on its window probes many minutes later. Meanwhile
+// the heap floor held every other client's output back. Its connection is reset instead - the RST lwIP would act on
+// from the client - which frees it at once; the client loses output it was not reading. Found by address, as
+// resetLeftovers finds its connections: the pair is noted under txLock while the fd is surely this session's (wsClose
+// frees the slot under txLock before it closes the fd), and the reset runs once txLock is given back.
+struct WsConn { ip_addr_t remote; uint16_t remotePort; uint16_t localPort; };
+static WsConn  stuckConns[WS_MAX_CLIENTS];
+static uint8_t stuckConnCount = 0;      // loop task only (sinkPump)
+
+static bool sockAddrIp(const struct sockaddr_in6 &sa, ip_addr_t &ip, uint16_t &port) {
+  if (sa.sin6_family == AF_INET) {
+    const struct sockaddr_in &s4 = (const struct sockaddr_in &)sa;
+    ip_addr_set_ip4_u32(&ip, s4.sin_addr.s_addr);
+    port = lwip_ntohs(s4.sin_port);
+    return true;
+  }
+#if LWIP_IPV6
+  if (sa.sin6_family == AF_INET6) {
+    const uint32_t *w = sa.sin6_addr.un.u32_addr;
+    if (w[0] == 0 && w[1] == 0 && w[2] == PP_HTONL(0x0000FFFFUL)) ip_addr_set_ip4_u32(&ip, w[3]);   // v4-mapped
+    else IP_ADDR6(&ip, w[0], w[1], w[2], w[3]);
+    port = lwip_ntohs(sa.sin6_port);
+    return true;
+  }
+#endif
+  return false;
+}
+
+static bool connOf(int fd, WsConn &out) {
+  struct sockaddr_in6 peer = {}, self = {};
+  socklen_t pl = sizeof(peer), sl = sizeof(self);
+  ip_addr_t local;
+  if (getpeername(fd, (struct sockaddr *)&peer, &pl) != 0 || getsockname(fd, (struct sockaddr *)&self, &sl) != 0)
+    return false;
+  return sockAddrIp(peer, out.remote, out.remotePort) && sockAddrIp(self, local, out.localPort);
+}
+
+// lwIP keeps an IPv4 peer as IPv4 even on httpd's dual-stack socket; a v4-mapped form is matched too.
+static bool sameRemote(const ip_addr_t *a, const ip_addr_t &want) {
+  if (IP_IS_V4(&want)) {
+    const uint32_t v4 = ip4_addr_get_u32(ip_2_ip4(&want));
+    if (IP_IS_V4(a)) return ip4_addr_get_u32(ip_2_ip4(a)) == v4;
+#if LWIP_IPV6
+    if (IP_IS_V6(a) && ip6_addr_isipv4mappedipv6(ip_2_ip6(a))) return ip_2_ip6(a)->addr[3] == v4;
+#endif
+    return false;
+  }
+#if LWIP_IPV6
+  return IP_IS_V6(a) && memcmp(ip_2_ip6(a)->addr, ip_2_ip6(&want)->addr, sizeof(ip_2_ip6(a)->addr)) == 0;
+#else
+  return false;
+#endif
+}
+
+// Loop task, txLock NOT held (the TCP/IP core lock is taken here: resetLeftovers).
+static void resetStuckConns() {
+  if (!stuckConnCount) return;
+  WsConn conns[WS_MAX_CLIENTS];
+  const uint8_t n = stuckConnCount;
+  memcpy(conns, stuckConns, n * sizeof(WsConn));
+  stuckConnCount = 0;
+  LOCK_TCPIP_CORE();
+  for (struct tcp_pcb *pcb = tcp_active_pcbs, *next; pcb; pcb = next) {
+    next = pcb->next;                                   // tcp_abort frees pcb and takes it off the list
+    for (uint8_t i = 0; i < n; i++)
+      if (pcb->local_port == conns[i].localPort && pcb->remote_port == conns[i].remotePort &&
+          sameRemote(&pcb->remote_ip, conns[i].remote)) { tcp_abort(pcb); break; }
+  }
+  UNLOCK_TCPIP_CORE();
 }
 
 // Leave the tee and close the session (loop task, txLock held).
@@ -483,12 +572,17 @@ static bool sinkPump() {
       }
       // Close the session, not just leave the tee: a session left open holds its unsent output in lwIP (up to a
       // whole TCP send buffer, ~5.7 KB) for as long as TCP retries a peer that has gone, and two or three such
-      // sessions emptied W1's AP-mode heap until no new client could connect (HIL tracker #113). Closed, what the
+      // sessions emptied W1's AP-mode heap until no new client could connect (HIL tracker #113). A stuck one's
+      // connection is reset as well (resetStuckConns, once txLock is given back). Closed any other way, what the
       // client never ACKed still waits in lwIP until TCP gives up on it, or the last station leaves the access point
       // (resetLeftovers): wsClose has no forced reset.
       if (!alive) txClose(c);
       else if (c.byeAt && now - c.byeAt >= WS_BYE_WAIT_MS) txClose(c);   // a failed sign-in that did not echo
-      else if (txOwes(c) && now - c.lastTook >= WS_STUCK_MS) { stuckCloses++; txClose(c); }
+      else if (txOwes(c) && now - c.lastTook >= WS_STUCK_MS) {
+        stuckCloses++;
+        if (stuckConnCount < WS_MAX_CLIENTS && connOf(c.fd, stuckConns[stuckConnCount])) stuckConnCount++;
+        txClose(c);
+      }
       else if (!c.authed && !c.failed && now - c.openedMs >= WS_SIGNIN_MS) { signinCloses++; txClose(c); }
     }
 
@@ -517,6 +611,7 @@ static bool sinkPump() {
 
   const bool live = wcbWsSinkLive();
   xSemaphoreGive(txLock);
+  resetStuckConns();
   return live;
 }
 
@@ -796,14 +891,15 @@ static volatile bool apStationLeft = false;
 static void onApStationLeft(arduino_event_id_t, arduino_event_info_t) { apStationLeft = true; }
 
 // Reset every TCP connection on the access point's own address: called once the last station has left, when every
-// one of them is dead. A session closed before then - above all one closed as stuck, its FIN queued behind output the
-// client never took - is no longer httpd's: its connection sits in lwIP in FIN_WAIT_1, holding that output, and goes
-// only when the client's RST arrives or TCP gives up on it. The client's socket sends that RST as it closes; one that
-// leaves first, or whose RST is lost, never reaches W1, and with nobody to answer the retransmissions and window
-// probes W1 held ~7 KB for over 11 minutes, until a reboot, and no new client could join (HIL run 20261221-084901,
-// ws.stalled_client_costs_nothing; ws.stuck_client_freed_when_station_leaves). tcp_abort is the RST lwIP would act on:
-// it frees the connection at once, and a socket still open on one (a live session txClose has not seen closed yet)
-// fails like one the peer reset. Under the TCP/IP core lock, which this core is built with (CONFIG_LWIP_TCPIP_CORE_
+// one of them is dead. A session closed before then with its FIN queued behind output the client never took - one
+// evicted for a newcomer, or closed for a send error, a sign-in that never came or a CLOSE never echoed; one closed as
+// stuck is reset at its close (resetStuckConns) - is no longer httpd's: its connection sits in lwIP in FIN_WAIT_1,
+// holding that output, and goes only when the client's RST arrives or TCP gives up on it. The client's socket sends
+// that RST as it closes; one that leaves first, or whose RST is lost, never reaches W1, and with nobody to answer the
+// retransmissions and window probes W1 held ~7 KB for over 11 minutes, until a reboot, and no new client could join
+// (HIL run 20261221-084901, ws.stalled_client_costs_nothing, before stuck sessions were reset). tcp_abort is the RST
+// lwIP would act on: it frees the connection at once, and a socket still open on one (a live session txClose has not
+// seen closed yet) fails like one the peer reset. Under the TCP/IP core lock, which this core is built with (CONFIG_LWIP_TCPIP_CORE_
 // LOCKING): never call it holding txLock. Returns how many it reset.
 static unsigned resetLeftovers(const IPAddress &ap) {
   ip4_addr_t own;

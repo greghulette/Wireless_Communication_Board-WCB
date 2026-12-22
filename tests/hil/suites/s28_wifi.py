@@ -1845,45 +1845,74 @@ def ws_stalled_client_costs_nothing(bench):
     assert not problems, "; ".join(problems)
 
 
-@test("ws.stuck_client_freed_when_station_leaves", "OPT-IN (wifi_pc): a WebSocket client that stops reading is closed as stuck, and its socket is left open as the PC leaves W1's access point, so no reset from it ever reaches W1. Once the last station has gone W1 says '[WS] reset N connection(s) left over when the last station left the access point', and its free heap is back within 3 KB of what it had before the PC joined", needs=["wcb1"], links=[], opt_in="wifi_pc")
-def ws_stuck_client_freed_when_station_leaves(bench):
+STUCK_LOW_OK = 4096   # W1's free heap may not fall below this while a client is stuck (WCB_WS.cpp WS_SEND_SLACK)
+STUCK_FEED_S = 2.0          # after the first drop, a ?backup this often keeps W1 owing the stuck client output
+STUCK_CLOSE_WAIT_S = 45.0   # the Mac's socket took ~40 KB before its window shut (run 20261014-021636), then 10 s
+
+
+def _heap_now(w):
+    """W1's (free heap, min since boot) in bytes from its ?WIFI block, or (None, None)."""
+    m = re.match(r"^(\d+) bytes \(min since boot (\d+)\)", _status(w).get("Free heap", ""))
+    return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+
+
+@test("ws.stuck_client_reset_at_close", "OPT-IN (wifi_pc): a WebSocket client that stops reading holds W1's memory only until it is closed as stuck. W1 is restarted first, so 'min since boot' is this test's low; ?backup on USB until W1 drops lines for the client and goes on until '[WS] closed 1 client(s) that took no output', and 1 s later - the PC still on W1's access point, its socket still open - W1's free heap is back within 2 KB of what it had with the client open and nothing queued: the connection was reset at the close, not left holding its output until the PC leaves. W1's free heap never fell below 4 KB in the stall (a low the join alone made is not counted), and is back after the PC leaves", needs=["wcb1"], links=[], opt_in="wifi_pc")
+def ws_stuck_client_reset_at_close(bench):
     """Full run 20261221-084901: ws.stalled_client_costs_nothing's client was closed as stuck (WS_STUCK_MS) with its FIN
     queued behind output it never took, the Mac's reset to it was lost, and W1 held ~7 KB until a reboot more than 11
-    minutes later: the next five tests that join W1's access point failed, and ?ETMCHAR refused for memory. The core's
-    lwIP has no SO_LINGER, so a closed session's connection waits in FIN_WAIT_1 until the client's RST comes or TCP
-    gives up. This makes that loss certain: the socket stays open while the PC leaves, and closes only once it is on
-    another network. WCB_WS.cpp resetLeftovers (storage-8mb) aborts every connection on the access point's address
-    when the last station has left. Before it, W1 kept the memory and printed nothing."""
-    problems = []
+    minutes later. resetLeftovers (e72753b) freed it when the last station left the access point - W1 at 6352 bytes
+    with the closed session's socket still open, 17044 once the PC left (run 20261221-210639, this test's first form,
+    ws.stuck_client_freed_when_station_leaves) - and the fill took W1 to 924 bytes free on the way. WCB_WS.cpp now
+    resets a stuck session's connection at its close (resetStuckConns) and keeps WS_HEAP_FLOOR free after each send
+    (WS_SEND_SLACK). The socket stays open until the PC has left, so no reset from it ever reaches W1. Every reading
+    notes free heap / min since boot."""
+    problems, phases, low_joined, low_stall = [], [], None, None
     w1 = usb_wcb(bench)
-    heap0 = _free_heap(w1)                                   # before the PC joins: what W1 has to come back to
+    bm = w1.reboot()
+    try:
+        w1.dev.expect(r"^\[WIFI\] SoftAP ", timeout=15, since=bm)
+    except AssertionError:
+        raise AssertionError("W1's access point did not come back after the restart that starts this test")
+    time.sleep(2.0)
+    heap0, low = _heap_now(w1)                               # before the PC joins: what W1 has to come back to
+    phases.append(f"booted {heap0}/{low}")
     ws, m_leave = None, None
     try:
         with _pc_on_w1_ap(bench, problems) as (w, ip, _):
             ws = _ws_open_slow(ip, 2048)
             assert ws is not None, f"could not open ws://{ip}/ws with a lease held"
             _ws_quiet(ws, quiet=0.6, cap=4)
+            joined, low_joined = _heap_now(w)                # the PC on, the client open and quiet: nothing queued
+            phases.append(f"joined {joined}/{low_joined}")
             m = w.dev.mark()
             _, full = _fill_until_dropped(w, m)              # the client reads nothing from here on
             if not full:
                 raise Skip("the ?backup output never filled the client's window: no stuck close to test")
-            try:
-                w.dev.expect(r"^\[WS\] closed (\d+) client\(s\) that took no output for (\d+) s", timeout=16, since=m)
-            except AssertionError:
-                problems.append("W1 never closed the client that stopped reading (no '[WS] closed N client(s) that "
-                                "took no output' within 16 s of its window filling)")
-            time.sleep(1.0)
-            held = _free_heap(w)
-            bench.note(f"ws.stuck_client_freed_when_station_leaves: W1's free heap {heap0} before the PC joined, {held} "
-                       f"with the stuck client closed and its socket still open on the PC")
-            m_leave = w.dev.mark()                           # the PC leaves next, the socket still open
-        try:
-            hit = w1.dev.expect(r"^\[WS\] reset (\d+) connection\(s\) left over when the last station left the access "
-                                r"point", timeout=20, since=m_leave)
-            bench.note(f"ws.stuck_client_freed_when_station_leaves: W1 said '{hit.group(0).strip()}'")
-        except AssertionError:
-            problems.append("W1 did not reset the closed session's connection when the PC left (no '[WS] reset N "
-                            "connection(s) left over when the last station left the access point' within 20 s)")
+            phases.append("filled %s/%s" % _heap_now(w))
+            # A first drop does not mean the client's window is shut: the Mac's socket can still take what W1 queued,
+            # and with nothing owed there is no stuck close (run 20261221-214335). So output goes on, a ?backup every
+            # STUCK_FEED_S, until W1 closes the client, which it does WS_STUCK_MS after the window shuts.
+            stuck_rx = r"^\[WS\] closed (\d+) client\(s\) that took no output for (\d+) s"
+            end, hit = time.monotonic() + STUCK_CLOSE_WAIT_S, None
+            while hit is None and time.monotonic() < end:
+                hit = next((re.match(stuck_rx, x) for x in w.dev.since(m) if re.match(stuck_rx, x)), None)
+                if hit is None:
+                    w.run("?backup", timeout=15)
+                    time.sleep(STUCK_FEED_S)
+            if hit is None:
+                problems.append(f"W1 never closed the client that stopped reading (no '[WS] closed N client(s) that "
+                                f"took no output' within {STUCK_CLOSE_WAIT_S:.0f} s of its first dropped line, output "
+                                f"going on)")
+            else:
+                time.sleep(1.0)
+                held, low_stall = _heap_now(w)
+                phases.append(f"closed {held}/{low_stall}")
+                if joined is not None and held is not None and held < joined - 2000:
+                    problems.append(f"1 s after the stuck close, with the PC still on W1's access point, W1's free "
+                                    f"heap is {held} bytes, not back within 2 KB of the {joined} it had with the "
+                                    f"client open and nothing queued: the closed session's connection still holds "
+                                    f"its output")
+            m_leave = w1.dev.mark()                          # the PC leaves next, the socket still open
     finally:
         if ws is not None:
             try:
@@ -1891,10 +1920,21 @@ def ws_stuck_client_freed_when_station_leaves(bench):
             except OSError:
                 pass
     back, last, took_s = _heap_back(w1, heap0)
-    bench.note(f"ws.stuck_client_freed_when_station_leaves: W1's free heap {last} {took_s:.0f} s after the PC left")
+    f, low = _heap_now(w1)
+    phases.append(f"left {f}/{low}")
+    bench.note("ws.stuck_client_reset_at_close: W1's free heap/min since boot: " + ", ".join(phases))
+    if m_leave is not None:
+        left = [x.strip() for x in w1.dev.since(m_leave) if x.startswith("[WS] reset ")]
+        if left:
+            bench.note(f"ws.stuck_client_reset_at_close: as the PC left W1 said '{left[0]}'")
     if not back:
         problems.append(f"20 s after the PC left W1's free heap is {last} bytes, not back within 3 KB of the {heap0} it "
                         f"had before: the stuck client's connection still holds memory (the next client cannot join)")
+    # The stall's own low: the join alone took W1 to 4636 once (run 20261221-214547), before any output - not this
+    # test's to judge - so only a low that fell further between the join and 1 s after the stuck close counts.
+    if low_stall is not None and low_joined is not None and low_stall < low_joined and low_stall < STUCK_LOW_OK:
+        problems.append(f"W1's free heap fell to {low_stall} bytes with the client stuck (from {low_joined} after the "
+                        f"join): at least {STUCK_LOW_OK} must stay free (WCB_WS.cpp WS_HEAP_FLOOR, WS_SEND_SLACK)")
     _left_clean(bench, w1, problems)
     assert not problems, "; ".join(problems)
 
