@@ -13816,7 +13816,9 @@ def t_realtek_pick_rescans(tmp):
     raised at once, with no scan; and the Mac's own Wi-Fi network is refused before the menu is opened. realtek_scan ->
     (names, fresh): fresh after a Scan click; without the item, the utility's own list, status items left out."""
     from hil import wlan as L
-    saved = (L._realtek_click, L.own_wifi_network, L.REALTEK_SCAN_SETTLE_S, L.realtek_networks, L.time.sleep)
+    saved = (L._realtek_click, L.own_wifi_network, L.REALTEK_SCAN_SETTLE_S, L.realtek_networks, L.time.sleep,
+             L.realtek_join_dialogs)
+    L.realtek_join_dialogs = lambda cancel=False: []
     clicks = []
     state = {"scan_item": True, "looks": 0}
 
@@ -13878,7 +13880,8 @@ def t_realtek_pick_rescans(tmp):
         state["scan_item"] = False
         assert L.realtek_scan() == (["NaviNet"], False) and clicks == [L.REALTEK_SCAN], clicks
     finally:
-        (L._realtek_click, L.own_wifi_network, L.REALTEK_SCAN_SETTLE_S, L.realtek_networks, L.time.sleep) = saved
+        (L._realtek_click, L.own_wifi_network, L.REALTEK_SCAN_SETTLE_S, L.realtek_networks, L.time.sleep,
+         L.realtek_join_dialogs) = saved
 
 
 TESTS += [t_realtek_pick_rescans]        # the Realtek menu's rescan for a network it does not list yet (D82)
@@ -13891,15 +13894,32 @@ def t_realtek_move_reclicks(tmp):
     20261221-084901); three clicks that all did nothing give up after 3, each said; two that left the old access point
     but were never proved give up after 2, with identify's reason; an adapter on no access point is clicked once and
     proved; one already on the board asked for (the same 192.168.4.1 answering on both sides) is proved without a
-    wait. The message names no network (run 20261221-210639's ws.line_framing)."""
+    wait. The message names no network (run 20261221-210639's ws.line_framing). Join dialogs (2026-12-22): one left open
+    for another network is cancelled before the click, with a note, and the move goes on; a click after which the
+    utility asks for the chosen network's password stops the move there ('asked for W1's network's password'), the
+    dialog cancelled and no further click made."""
     from hil import wlan as L
-    saved = (L.realtek_pick, L.reach_wait, L._realtek_left, L.ipv4, L.time.sleep, L.REALTEK_JOIN_S)
-    st = {"on": None, "took": False, "effects": []}
-    picks = []
+    saved = (L.realtek_pick, L.reach_wait, L._realtek_left, L.ipv4, L.time.sleep, L.REALTEK_JOIN_S,
+             L.realtek_join_dialogs)
+    st = {"on": None, "took": False, "effects": [], "dialogs": []}
+    picks, notes = [], []
+    ASK_W1 = 'This network "WCB1" requires a WPA2-PSK AES password.'
+
+    class B:
+        note = staticmethod(notes.append)
+
+    def dialogs(cancel=False):
+        out = list(st["dialogs"])
+        if cancel:
+            st["dialogs"].clear()
+        return out
 
     def pick(ssid, whose):
         picks.append(ssid)
         effect = st["effects"].pop(0) if st["effects"] else None
+        if effect == "ASK":                      # the utility has no password saved: it asks, the adapter stays
+            st["dialogs"].append(ASK_W1)
+            effect = None
         st["took"] = effect is not None
         if effect is not None:
             st["on"] = effect
@@ -13907,13 +13927,14 @@ def t_realtek_move_reclicks(tmp):
     def identify(name):
         return None if st["on"] == "W1" else f"a ;S0 marker never came out on W1's console (on {st['on']})"
 
-    def move(start, effects):
-        st.update(on=start, took=False, effects=list(effects))
-        picks.clear()
-        return L._realtek_move(None, "en6", "WCB1", "W1's", ("192.168.4.1", 80), identify)
+    def move(start, effects, bench=None, open_dialogs=()):
+        st.update(on=start, took=False, effects=list(effects), dialogs=list(open_dialogs))
+        picks.clear(); notes.clear()
+        return L._realtek_move(bench, "en6", "WCB1", "W1's", ("192.168.4.1", 80), identify)
 
     try:
         L.realtek_pick = pick
+        L.realtek_join_dialogs = dialogs
         L.reach_wait = lambda host, port=80, timeout=0, step=1.0: 0.0 if st["on"] else None
         L._realtek_left = lambda reach, timeout=0: st["took"]
         L.ipv4 = lambda name: ["192.168.4.2"] if st["on"] else []
@@ -13934,8 +13955,21 @@ def t_realtek_move_reclicks(tmp):
         took, said = move("NC", [None, "W2", "W2"])
         assert took is None and len(picks) == 3 and said.count("still answered") == 1, (took, said, picks)
         assert "WCB1" not in said, said
+        # a dialog for a network nothing here chose, open since before the move: cancelled first, then the move goes on
+        took, said = move("NC", ["W1"], bench=B, open_dialogs=['This network "SBUSCtrl" requires a WPA2-PSK AES password.'])
+        assert took is not None and said is None and picks == ["WCB1"] and st["dialogs"] == [], (took, said, picks)
+        assert len(notes) == 1 and "another network's password" in notes[0] and "SBUSCtrl" not in notes[0], notes
+        # the utility asks for W1's network's password after a click (old access point still answering): stop there
+        took, said = move("NC", ["ASK", "W1"], bench=B)
+        assert took is None and picks == ["WCB1"] and st["dialogs"] == [], (took, said, picks)
+        assert said.startswith("click 1: the Realtek utility asked for W1's network's password") and "WCB1" not in said, said
+        assert any("asked for W1's network's password: cancelled" in n for n in notes), notes
+        # ... and after a click that left the old one, then nothing proved: the same
+        took, said = move(None, ["ASK", "W1"], bench=B)
+        assert took is None and picks == ["WCB1"] and "asked for W1's network's password" in said, (took, said, picks)
     finally:
-        (L.realtek_pick, L.reach_wait, L._realtek_left, L.ipv4, L.time.sleep, L.REALTEK_JOIN_S) = saved
+        (L.realtek_pick, L.reach_wait, L._realtek_left, L.ipv4, L.time.sleep, L.REALTEK_JOIN_S,
+         L.realtek_join_dialogs) = saved
 
 
 TESTS += [t_realtek_move_reclicks]       # a Realtek click that left the adapter where it was gets another at once
