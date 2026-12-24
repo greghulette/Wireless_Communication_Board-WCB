@@ -100,10 +100,13 @@ def _stats_low_waits(w):
     return low, waits
 
 
-QUEUE_BURST_SLACK = 3500   # bytes a held 40-line burst may take off W1's low: the 2 KB budget, the hold line, the rest
+# Bytes a held 40-line burst may take off W1's low. With the budget: 4,216 (run 20261223-203256) - the 2 KB budget, the
+# 363-character hold line as the reader's String, its queue copy and the loop's copy (~1.5 KB), the line waiting in the
+# reader. Without it the 40 queued copies alone are ~5.6 KB (~140 B each), ~7.8 KB with the rest.
+QUEUE_BURST_SLACK = 5000
 
 
-@test("input.usb_burst_held_to_queue_bytes", "With W1's loop held ~6 s by a slow ;S3 line, 40 USB lines of ~120 characters all run, in order, once it ends, none discarded: the serial reader waited for the command queue's 2 KB byte budget (?STATS 'Command queue: serial input waited N time(s)' rises) instead of queuing them all, and W1's min free heap since boot (restarted first) fell no more than 3.5 KB in the burst", needs=["wcb1"], links=["W1S3"])
+@test("input.usb_burst_held_to_queue_bytes", "With W1's loop held ~6 s by a slow ;S3 line, 40 USB lines of ~120 characters all run, in order, once it ends, none discarded: the serial reader waited for the command queue's 2 KB byte budget (?STATS 'Command queue: serial input waited N time(s)' rises) instead of queuing them all, and W1's min free heap since boot (restarted first) fell no more than 5 KB in the burst (~7.8 KB with the lines queued whole)", needs=["wcb1"], links=["W1S3"])
 def usb_burst_held_to_queue_bytes(bench):
     """Heap probe 2026-12-23 (run 20261223-194650): with W1's loop held, 40 typed lines of ~120 characters each sat in
     the command queue as their own heap copies (200 slots, any length) - ~5.5 KB, and W1's lowest point of the run, 2,288
