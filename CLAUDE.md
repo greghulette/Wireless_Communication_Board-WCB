@@ -229,8 +229,11 @@ changing before editing.**
       query is still lost on the device side.
 
 14. **The heap is small, and a failed `String` allocation is silent.** With WiFi in AP mode a
-    classic-ESP32 WCB has about 19 KB of byte-addressable heap, largest block 16-17 KB (`?STATS`
-    prints it; `ESP.getMaxAllocHeap()` measures the wrong heap, #58). An Arduino `String` whose
+    classic-ESP32 WCB has about 28 KB of byte-addressable heap idle, largest block ~27 KB (`?STATS`
+    prints it; `ESP.getMaxAllocHeap()` measures the wrong heap, #58), and a PC on the access point
+    takes it down by up to 15 KB in WiFi-driver spikes (docs/WIFI_DESIGN.md §9). Before 2026-12-24
+    it was ~19 KB: the WebSocket queue preallocated 9.7 KB - size a buffer that is usually empty
+    to what it holds. An Arduino `String` whose
     allocation fails comes back empty, and a failed append leaves it unchanged, so building or
     copying anything config-sized loses output with no error: `?backup` printed its restore
     chains as a bare `^?CHK<crc>` from about 2.5 KB (#90), and a long `?SEQ,SAVE` read as empty
