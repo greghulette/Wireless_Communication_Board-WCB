@@ -34,7 +34,10 @@ static const uint8_t  WS_MAX_CLIENTS = 2;
 // See the header: sized for ?OTALOCAL,DATA with a 1024-byte chunk.
 static const size_t   WS_LINE_MAX    = 1536;
 // drain() runs ONE command per loop() pass. Depth only has to absorb a burst;
-// an OTA is ACK-paced, so it never has more than a couple in flight.
+// an OTA is ACK-paced, so it never has more than a couple in flight. A slot holds a pointer to a heap copy of its line,
+// sized to it (WsCmd): six slots of a whole WS_LINE_MAX line each were 9,728 bytes of heap held for as long as the
+// access point was up, nearly always empty, and every low W1 reached with a PC on its access point was that much lower
+// (heap probe, 2026-12-24).
 static const uint8_t  WS_QUEUE_DEPTH = 6;
 // How long the handler waits for room rather than discarding. This is the httpd
 // task, so blocking costs latency on other sockets and nothing on the mesh. It
@@ -97,9 +100,11 @@ static const uint16_t WS_REQ_OWED_MAX    = 2;
 // echo behaviour, same debug gating — instead of being a second dialect.
 static const int      WS_SOURCE_ID   = 0;
 
+// A queued line: a malloc'd copy of exactly its bytes and NUL, freed where loop() runs it (wcbWsService). A copy that
+// cannot be made is counted like a line the full queue refused (cmdDrops).
 struct WsCmd {
-  int  fd;
-  char line[WS_LINE_MAX];
+  int   fd;
+  char *line;
 };
 
 static QueueHandle_t  wsQueue   = nullptr;
@@ -806,11 +811,13 @@ static void accFeed(WsAcc *a, int fd, char c) {
     const size_t n = a->len;
     a->len = 0;
     if (!wsAdmit(fd, a->buf, n)) return;
+    if (!wsQueue) return;
     WsCmd cmd;
     cmd.fd = fd;
+    cmd.line = static_cast<char *>(malloc(n + 1));
+    if (!cmd.line) { cmdDrops++; return; }
     memcpy(cmd.line, a->buf, n + 1);
-    if (!wsQueue) return;
-    if (xQueueSend(wsQueue, &cmd, pdMS_TO_TICKS(WS_ENQUEUE_WAIT_MS)) != pdTRUE) cmdDrops++;
+    if (xQueueSend(wsQueue, &cmd, pdMS_TO_TICKS(WS_ENQUEUE_WAIT_MS)) != pdTRUE) { free(cmd.line); cmdDrops++; }
     return;
   }
   if (a->overrun) return;
@@ -1054,6 +1061,7 @@ void wcbWsService() {
       lastReceivedViaESPNOW = false;
       inSequenceBody        = false;
       String line(cmd.line);        // named: the dispatcher takes a non-const ref
+      free(cmd.line);
       // TRIM, exactly as the Serial0 reader does (processIncomingSerial, WCB.ino).
       // processSerialCommandHelper() does NOT trim, and a line with a leading space
       // fails the startsWith(LocalFunctionIdentifier) test — so it is not recognised
