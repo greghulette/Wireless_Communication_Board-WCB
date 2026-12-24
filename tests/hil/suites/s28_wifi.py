@@ -1943,14 +1943,16 @@ def ws_stuck_client_reset_at_close(bench):
 
 def _frames_in(w):
     """W1's ?WIFI 'Frames in' counts (apRxCopy, WCB_WiFi.cpp) -> (copied, kept), or (None, None) if it prints none."""
-    m = re.match(r"^(\d+) copied out of the WiFi buffers, (\d+) kept in them", _status(w).get("Frames in", ""))
+    m = re.match(r"^(\d+) copied out of the WiFi buffers, (\d+) kept in them", _status(w).get("Frames in", ""))   # then the multicast dropped
     return (int(m.group(1)), int(m.group(2))) if m else (None, None)
 
 
-RX_COPIED_MIN = 20    # frames a 40-line burst must add to 'copied': one per segment the PC sends, ACKs included
+# Frames a 40-line burst must add to 'copied': the PC's TCP merges small sends (23 for 40 lines in run 20261223-203256),
+# and a firmware without the copy prints no 'Frames in' line at all.
+RX_COPIED_MIN = 10
 
 
-@test("ws.rx_frames_copied", "OPT-IN (wifi_pc): frames from the PC leave the WiFi driver's receive buffers at once (apRxCopy): with a client open on W1's access point, 40 one-line ;S0 frames sent with the loop free all run, in order, and ?WIFI 'Frames in' counts at least 20 more frames copied out of the WiFi buffers and none more kept in them", needs=["wcb1"], links=[], opt_in="wifi_pc")
+@test("ws.rx_frames_copied", "OPT-IN (wifi_pc): frames from the PC leave the WiFi driver's receive buffers at once (apRxCopy): with a client open on W1's access point, 40 one-line ;S0 frames sent with the loop free all run, in order, and ?WIFI 'Frames in' counts at least 10 more frames copied out of the WiFi buffers and none more kept in them", needs=["wcb1"], links=[], opt_in="wifi_pc")
 def ws_rx_frames_copied(bench):
     """Heap probe 2026-12-23 (runs 20261223-193224, -194023, -194650, on 9aeebd6): the WiFi driver handed lwIP each
     frame from the PC in its own receive buffer, 2,432 bytes whatever the frame - 2-6 of them out at most of W1's lows,

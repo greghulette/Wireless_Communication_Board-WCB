@@ -158,6 +158,12 @@ static bool csFollow(unsigned long now);
 // the heap cannot copy takes the stock path (esp_netif_receive) in its driver buffer, as before. The STA interface
 // (JOIN) keeps the stock hook.
 //
+// Multicast from a station is dropped here, before any copy. Nothing on this access point listens for it - no mDNS,
+// no multicast UDP, no IPv6 address on the netif - so lwIP threw it away anyway, but only after holding it: a Mac's
+// mDNS announcements (~1.4 KB each, several at once) landed on top of ?backup and a stuck client's output and took W1
+// to 680 bytes free (HIL ws.stuck_client_reset_at_close, run 20261223-212248; heap probe run 20261223-212606).
+// Broadcast (ARP, DHCP) goes on to lwIP.
+//
 // esp_netif installs its own hook at every WIFI_EVENT_AP_START, so this one is installed by handlers for AP_START and
 // AP_STACONNECTED registered after esp_netif's (WiFi.mode() created the netif and its handlers before
 // wcbWifiStartAP registers these): for one event, handlers run in the order they were registered.
@@ -165,8 +171,16 @@ static esp_netif_t       *apRxNetif  = nullptr;
 static struct netif      *apRxLwip   = nullptr;
 static volatile uint32_t  apRxCopied = 0;   // frames copied out of the driver's buffer (WiFi task)
 static volatile uint32_t  apRxKept   = 0;   // frames the heap could not copy: lwIP took them in the driver's buffer
+static volatile uint32_t  apRxMcast  = 0;   // multicast frames dropped before lwIP (nothing here listens for them)
 
 static esp_err_t apRxCopy(void *buffer, uint16_t len, void *eb) {
+    const uint8_t *dst = static_cast<const uint8_t *>(buffer);   // an Ethernet frame: the destination MAC first
+    if (dst && len >= 6 && (dst[0] & 1) &&
+        !(dst[0] == 0xFF && dst[1] == 0xFF && dst[2] == 0xFF && dst[3] == 0xFF && dst[4] == 0xFF && dst[5] == 0xFF)) {
+        esp_wifi_internal_free_rx_buffer(eb);
+        apRxMcast++;
+        return ESP_OK;
+    }
     struct netif *nif = apRxLwip;
     if (nif && buffer && netif_is_up(nif)) {
         struct pbuf *p = pbuf_alloc(PBUF_RAW, len, PBUF_RAM);
@@ -777,8 +791,8 @@ static void wcbWifiPrintStatus() {
                   wcbWifiMode == WCB_WIFI_JOIN ? "none - JOIN will not start (?WIFI,TOKEN,<token>)" : "none");
     // apRxCopy's counts: a frame "kept" reached lwIP in the driver's 2.4 KB buffer because the heap could not copy it.
     if (csApUp)
-        Serial.printf("Frames in     : %lu copied out of the WiFi buffers, %lu kept in them\n",
-                      (unsigned long)apRxCopied, (unsigned long)apRxKept);
+        Serial.printf("Frames in     : %lu copied out of the WiFi buffers, %lu kept in them, %lu multicast dropped\n",
+                      (unsigned long)apRxCopied, (unsigned long)apRxKept, (unsigned long)apRxMcast);
     Serial.printf("Free heap     : %u bytes (min since boot %u)\n",
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),       // byte-addressable only: see ?STATS
                   (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
