@@ -152,6 +152,10 @@
     "etm_stress",
     "chsync"
   ],
+  "camera": {
+    "w3_led": [0.3477, 0.2389, 0.3945, 0.3222],
+    "note": "Fallback only: led.pin_moves_camera finds W3's LED itself each run by blinking it with ?IDENTIFY (hil/benchcam.py find_blinking_led), because the camera mount drifts. This is where that found it on 2026-12-24 after the camera was re-aimed: (475, 202) of the LifeCam's raw 1280x720 frame."
+  },
   "navicore_repo": "C:/Users/ghulette/.claude-worktrees/NaviCore/hil-week",
   "fixtures": {
     "sbus": {

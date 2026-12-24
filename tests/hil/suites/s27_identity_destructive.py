@@ -671,13 +671,37 @@ def led_pin_moves_camera(bench):
     with config_guard(bench, 3) as before:
         if token(before[3], "?LED,PIN,") != "?LED,PIN,48":
             raise Skip(f"W3's chain does not hold ?LED,PIN,48 ({token(before[3], '?LED,PIN,')})")
+        # Where the camera sees W3's LED today: the mount drifts (2026-12-24: three re-aims, then ~50 px off within
+        # minutes of measuring), so a fixed window goes stale. ?IDENTIFY blinks it red/green for 5 s and saves nothing;
+        # the configured window is only the fallback when the blink shows nowhere.
+        fired = []
+
+        def identify():
+            fired.append(time.monotonic())
+            out = w3.run("?IDENTIFY", timeout=3)
+            if not _has(out, "Identifying board for 5 seconds"):
+                raise AssertionError(f"?IDENTIFY on W3 printed {out[:3]}")
         try:
-            ref = statistics.median(look("0_gpio48"))
+            found, info = benchcam.find_blinking_led(os.path.join(out_dir, "led_w3_find.jpg"), identify)
         except benchcam.CameraMissing as e:   # before anything moved: a missing instrument, like a missing wire
             raise Skip(str(e)) from None
+        if found:
+            window = found
+            bench.note(f"W3's LED found by its ?IDENTIFY blink at {info.get('center')} ({info.get('px')} px turned): "
+                       f"window {window}")
+        else:
+            bench.note(f"W3's ?IDENTIFY blink showed nowhere in the frame ({info.get('lost_px')} px turned): using the "
+                       f"configured window {window}")
+        if fired:
+            time.sleep(max(0.0, fired[0] + 6.0 - time.monotonic()))   # the 5 s blink ends, idle blue returns
+        try:
+            ref = statistics.median(look("0_gpio48"))
+        except benchcam.CameraMissing as e:
+            raise Skip(str(e)) from None
         if ref < 150:
-            raise Skip(f"the camera sees no lit LED in W3's window ({looks['0_gpio48']} blue pixels): check the camera "
-                       f"and benchcam.W3_LED_WINDOW against led_w3_0_gpio48.jpg in the run folder")
+            raise Skip(f"the camera sees no lit LED in W3's window ({looks['0_gpio48']} blue pixels): its ?IDENTIFY "
+                       f"blink {'was found at ' + str(info.get('center')) if found else 'showed nowhere'}; check the "
+                       f"camera against led_w3_find.jpg and led_w3_0_gpio48.jpg in the run folder")
 
         def expect(step, lit, when):
             c = look(step)

@@ -65,6 +65,111 @@ print(json.dumps({"camera": cam, "blue": res, "box": box}))
 """
 
 
+# find_blinking_led: blue-LED masks of BASE_FRAMES frames, then "READY" on stdout; after the parent's "GO" (its trigger
+# has run), BLINK_S of frames. A pixel blue in >= 75% of the first and <= 25% of the second turned its blue off.
+_FIND_SCRIPT = r"""
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+import AVFoundation as AV
+import cv2
+import numpy as np
+from snap import camera_index
+
+out, name, base_n, blink_s = sys.argv[2], sys.argv[3], int(sys.argv[4]), float(sys.argv[5])
+if AV.AVCaptureDevice.authorizationStatusForMediaType_(AV.AVMediaTypeVideo) != 3:
+    sys.exit("camera access not allowed (System Settings > Privacy & Security > Camera)")
+idx, cam = camera_index(name)
+cap = cv2.VideoCapture(idx, cv2.CAP_AVFOUNDATION)
+if not cap.isOpened():
+    sys.exit(f"could not open {cam} (index {idx})")
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+for _ in range(25):                     # exposure settles
+    cap.read()
+    time.sleep(0.04)
+
+def mask(f):
+    f = f.astype(int)
+    b, g, r = f[..., 0], f[..., 1], f[..., 2]
+    return ((b > 200) & (b - np.maximum(r, g) > 40)).astype(np.float32)
+
+base, n, last = None, 0, None
+while n < base_n:
+    ok, f = cap.read()
+    if ok:
+        base = mask(f) if base is None else base + mask(f)
+        n += 1
+        last = f
+    time.sleep(0.1)
+print("READY", flush=True)
+sys.stdin.readline()
+blink, m, t0 = None, 0, time.time()
+while time.time() - t0 < blink_s:
+    ok, f = cap.read()
+    if ok:
+        blink = mask(f) if blink is None else blink + mask(f)
+        m += 1
+cap.release()
+if base is None or not m:
+    sys.exit(f"{cam} gave no frame")
+lost = ((base / n >= 0.75) & (blink / m <= 0.25)).astype(np.float32)
+h, w = lost.shape
+res = {"camera": cam, "frames": [n, m], "lost_px": int(lost.sum())}
+if lost.sum() > 0:
+    # The LED is where the most pixels went dark close together. Its blink also recolours the wires around it, so
+    # the pixels that turned spread wide (2026-12-24: a box around all of them was 147 px and took in W1's and W2's
+    # LEDs); the densest 41 px patch is the LED itself, and the window is the measured one's 60 px square there.
+    dens = cv2.blur(lost, (41, 41))
+    cy, cx = np.unravel_index(int(np.argmax(dens)), dens.shape)
+    half = 30
+    box = (max(0, int(cx) - half), max(0, int(cy) - half), min(w, int(cx) + half), min(h, int(cy) + half))
+    px = int(lost[box[1]:box[3], box[0]:box[2]].sum())
+    still = int((base[box[1]:box[3], box[0]:box[2]] / n >= 0.75).sum() - px)   # blue throughout: not the LED
+    res.update(px=px, still_blue=still, center=[int(cx), int(cy)], box=box, size=[w, h])
+    cv2.rectangle(last, box[:2], box[2:], (0, 255, 255), 1)
+cv2.imwrite(out, last)
+print(json.dumps(res), flush=True)
+"""
+
+FIND_MIN_PX = 40   # fewer pixels than this losing their blue is noise, not the LED
+
+
+def find_blinking_led(out_jpg, trigger, base_frames=10, blink_s=3.0, timeout=60):
+    """Where in the frame a blue LED goes dark while trigger() runs: the camera's blue-LED pixels over `base_frames`
+    frames, then trigger() (a command that turns the LED another colour for a few seconds - ?IDENTIFY blinks red/green
+    for 5 s and saves nothing), then `blink_s` s of frames. The pixels blue in nearly every frame before and nearly none
+    after are that LED, however the camera has moved since a window was measured. -> (window, info): window is a
+    normalised (x0, y0, x1, y1), a 60 px square on the densest patch of them, or None when fewer than FIND_MIN_PX turned there (the LED
+    is out of frame or hidden); info is the script's figures. The frame before the trigger is saved to `out_jpg` with
+    the window drawn. Raises CameraMissing / RuntimeError like blue_light."""
+    p = subprocess.Popen([VENV_PY, "-c", _FIND_SCRIPT, SNAP_DIR, out_jpg, CAMERA, str(base_frames), str(blink_s)],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        ready = p.stdout.readline()
+        if ready.strip() != "READY":
+            p.wait(timeout=timeout)
+            last = (p.stderr.read() or ready).strip().splitlines()[-1:]
+            if last and "no camera named like" in last[0]:
+                raise CameraMissing(f"bench camera: {last[0]}")
+            raise RuntimeError(f"bench camera: {last or p.returncode}")
+        trigger()
+        p.stdin.write("GO\n")
+        p.stdin.flush()
+        out, err = p.communicate(timeout=timeout)
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    if p.returncode != 0:
+        raise RuntimeError(f"bench camera: {(err or out).strip().splitlines()[-1:] or p.returncode}")
+    info = json.loads(out.strip().splitlines()[-1])
+    if info.get("px", 0) < FIND_MIN_PX:
+        return None, info
+    w, h = info["size"]
+    x0, y0, x1, y1 = info["box"]
+    return (round(x0 / w, 4), round(y0 / h, 4), round(x1 / w, 4), round(y1 / h, 4)), info
+
+
 def available():
     """True when the camera venv and its snap.py are installed on this host."""
     return os.path.exists(VENV_PY) and os.path.exists(os.path.join(SNAP_DIR, "snap.py"))
