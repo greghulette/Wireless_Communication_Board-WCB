@@ -1941,6 +1941,63 @@ def ws_stuck_client_reset_at_close(bench):
     assert not problems, "; ".join(problems)
 
 
+def _frames_in(w):
+    """W1's ?WIFI 'Frames in' counts (apRxCopy, WCB_WiFi.cpp) -> (copied, kept), or (None, None) if it prints none."""
+    m = re.match(r"^(\d+) copied out of the WiFi buffers, (\d+) kept in them", _status(w).get("Frames in", ""))
+    return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+
+
+RX_COPIED_MIN = 20    # frames a 40-line burst must add to 'copied': one per segment the PC sends, ACKs included
+
+
+@test("ws.rx_frames_copied", "OPT-IN (wifi_pc): frames from the PC leave the WiFi driver's receive buffers at once (apRxCopy): with a client open on W1's access point, 40 one-line ;S0 frames sent with the loop free all run, in order, and ?WIFI 'Frames in' counts at least 20 more frames copied out of the WiFi buffers and none more kept in them", needs=["wcb1"], links=[], opt_in="wifi_pc")
+def ws_rx_frames_copied(bench):
+    """Heap probe 2026-12-23 (runs 20261223-193224, -194023, -194650, on 9aeebd6): the WiFi driver handed lwIP each
+    frame from the PC in its own receive buffer, 2,432 bytes whatever the frame - 2-6 of them out at most of W1's lows,
+    six (14 KB, carrying 160 bytes of IP) in this burst. apRxCopy (WCB_WiFi.cpp) copies each frame into a pbuf of its
+    own size and frees the driver's buffer before lwIP queues it; on that build no 2,432-byte buffer was out at any
+    low, and this burst's low rose from ~5.3 KB to ~9.1 KB (run 20261223-201721). The heap's low is noted, not asserted:
+    the PC's join sends ~1.4 KB mDNS frames, which a copy cannot shrink, at moments of their own. A frame 'kept' went to
+    lwIP in the driver's buffer because the heap could not copy it."""
+    problems, ran, counts = [], [], []
+    tag = marker("C")
+    with _pc_on_w1_ap(bench, problems) as (w, ip, _):
+        c0, k0 = _frames_in(w)
+        if c0 is None:
+            raise AssertionError("?WIFI prints no 'Frames in' line: this firmware hands lwIP the WiFi driver's buffers")
+        ws = _ws_open(ip)
+        assert ws is not None, f"could not open ws://{ip}/ws with a lease held"
+        try:
+            _ws_quiet(ws, quiet=0.6, cap=4)
+            c1, k1 = _frames_in(w)
+            m = w.dev.mark()
+            for k in range(40):
+                ws.send_text(f";S0{tag}{k:02d}\n")
+            try:
+                w.dev.expect(rf"^{tag}39$", timeout=15, since=m)
+            except AssertionError:
+                pass                                         # counted below
+            _ws_quiet(ws, quiet=0.6, cap=6)
+            ran = [x.rstrip() for x in w.dev.since(m) if x.startswith(tag)]
+            c2, k2 = _frames_in(w)
+            free, low = _heap_now(w)
+        finally:
+            ws.close()
+        counts = [c0, c1, c2, k0, k1, k2]
+    bench.note(f"ws.rx_frames_copied: 'Frames in' copied {c0} on the join, {c1} with the client open, {c2} after the "
+               f"40 lines; kept {k0}, {k1}, {k2}; W1's free heap {free}, min since boot {low}")
+    if ran != [f"{tag}{k:02d}" for k in range(40)]:
+        problems.append(f"{len(ran)} of the 40 lines ran, in order: {ran[:3]} ... {ran[-3:]}")
+    if counts and counts[2] - counts[1] < RX_COPIED_MIN:
+        problems.append(f"'Frames in' counted {counts[2] - counts[1]} frames copied for the 40 lines, not "
+                        f"{RX_COPIED_MIN} or more: the access point's receive hook is not apRxCopy")
+    if counts and counts[5] != counts[4]:
+        problems.append(f"{counts[5] - counts[4]} frame(s) of the 40 lines went to lwIP in the WiFi driver's buffer "
+                        f"('kept'): the heap could not copy them")
+    _left_clean(bench, w, problems)
+    assert not problems, "; ".join(problems)
+
+
 @test("wifi.ap_dhcp_no_gateway", "OPT-IN (wifi_pc): W1's access point hands the PC an address with no gateway, so the PC's default route stays where it was", needs=["wcb1"], links=[], opt_in="wifi_pc")
 def ap_dhcp_no_gateway(bench):
     """WCB-WP22 row 6 (wifi.ap_dhcp_no_gateway). wcbWifiStartAP (WCB_WiFi.cpp) clears the DHCP server's router option,
