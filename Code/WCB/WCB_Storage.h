@@ -191,6 +191,14 @@ uint32_t seqKeyHash(const String &key);   // WCB_Storage.cpp
 // console/mesh commands, or recallCommandSlot refuses it whole (see there).
 unsigned commandQueueSpaces();
 #define COMMAND_QUEUE_SLOTS 200   // the command queue's length (WCB.ino setup())
+// What serial input may hold in the queue, in heap bytes (each command is its own allocation). The slots alone let 200
+// commands of any length wait, and with the loop held 40 typed lines of ~120 characters took ~5.5 KB - W1's lowest
+// point with a WebSocket client on its access point, 2,288 bytes free (heap probe, 2026-12-23). Past this the serial
+// reader waits for the loop, as it already does for a slot: the bytes wait in the UART's own ring (8 KB on USB),
+// which is allocated anyway. Other sources do not wait and are not held to it.
+#define COMMAND_QUEUE_SERIAL_BYTES   2048
+#define COMMAND_QUEUE_SERIAL_WAIT_MS 30000   // after this with no room the command is discarded, as for a full queue
+uint32_t commandQueueSerialWaits();         // WCB.ino: times serial input waited for COMMAND_QUEUE_SERIAL_BYTES
 #define SEQ_QUEUE_RESERVE 16
 
 // What recallSequenceTop did. SEQ_RECALL_NOROOM comes back only to a caller that asked for the body's size (need): a

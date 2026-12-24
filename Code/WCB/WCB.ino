@@ -26,7 +26,7 @@ ____    __    ____  __  .______       _______  __       _______      _______.   
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 ///*****                                                                                                         *****////
 ///*****                                          Created by Greg Hulette.                                      *****////
-///*****                                          Version 7.1.2_220851RDEC2026                                  *****////
+///*****                                          Version 7.1.2_232027RDEC2026                                  *****////
 ///*****                                                                                                        *****////
 ///*****                                 So exactly what does this all do.....?                                 *****////
 ///*****                       - Receives commands via Serial or ESP-NOW                                        *****////
@@ -204,7 +204,7 @@ bool debugPWMEnabled = false;
 bool debugPWMPassthrough = false;  // Debug flag for PWM passthrough operations
 // WCB Board HW and SW version Variables
 int wcb_hw_version = 0;  // Default = 0, Version 1.0 = 1 Version 2.1 = 21, Version 2.3 = 23, Version 2.4 = 24, Version 3.1 = 31, Version 3.2 = 32
-String SoftwareVersion = "7.1.2_220851RDEC2026";
+String SoftwareVersion = "7.1.2_232027RDEC2026";
 
 // ESP-NOW Statistics
 unsigned long espnowSendAttempts = 0;
@@ -1358,6 +1358,11 @@ static_assert(sizeof(CommandQueueItem) <= 12, "commandQueue has 200 slots - ever
 static inline char *commandItemBlock(char *cmd, uint8_t depth) { return cmd - (size_t)depth * sizeof(uint32_t); }
 
 static QueueHandle_t commandQueue = nullptr;
+// Heap the queued commands hold, by heap_caps_get_allocated_size of each item's block: added before the send, taken
+// off at the dequeue (or a failed send). Signed: the loop can dequeue an item before its sender has added it.
+static volatile int32_t commandQueueBytes = 0;
+static volatile uint32_t serialQueueWaits = 0;
+uint32_t commandQueueSerialWaits() { return serialQueueWaits; }
 
 // Whether the command queue can take every command a received ETM payload holds: one slot per delimiter-separated
 // token, an upper bound (a ;T chain goes to its own queue and needs none). Read on the WiFi task before the ACK, so a
@@ -2393,6 +2398,12 @@ String buildStatsString() {
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
   out += buf;
+  if (commandQueueSerialWaits() > 0) {
+    // Printed only when non-zero, like the lines below: serial input that found the queue holding its byte budget.
+    snprintf(buf, sizeof(buf), "Command queue: serial input waited %lu time(s) for its %u-byte budget\n",
+             (unsigned long)commandQueueSerialWaits(), (unsigned)COMMAND_QUEUE_SERIAL_BYTES);
+    out += buf;
+  }
   if (wcbEspNowDropped() > 0) {
     // Frames wcbEspNowSend gave up: the radio's queue stayed full for its whole wait (WCB_EspNow.h).
     // Printed only when non-zero, like the overflow line below.
@@ -2929,10 +2940,27 @@ void enqueueCommand(const char *cmd, size_t cmdLen, int sourceID, int originEspn
   // Attempt to enqueue. Only the serial reader may wait for room: it is its own task, and a pasted ?backup of more
   // than 200 tokens lost everything past the queue's capacity, one "queue is full" line per token (WCB coverage
   // re-scan #24). The loop task drains this queue, so it never waits on it, and the WiFi task never blocks (rule 11).
-  const TickType_t wait = (serialCommandTaskHandle && xTaskGetCurrentTaskHandle() == serialCommandTaskHandle)
-                              ? pdMS_TO_TICKS(2000) : 0;
+  const bool serialReader = serialCommandTaskHandle && xTaskGetCurrentTaskHandle() == serialCommandTaskHandle;
+  const TickType_t wait = serialReader ? pdMS_TO_TICKS(2000) : 0;
+  const int32_t held = (int32_t)heap_caps_get_allocated_size(block);
+  // The serial reader also waits while the queue holds COMMAND_QUEUE_SERIAL_BYTES of heap (WCB_Storage.h) - unless it
+  // is empty, so a single command longer than that still goes in.
+  if (serialReader && commandQueueBytes > 0 && commandQueueBytes + held > COMMAND_QUEUE_SERIAL_BYTES) {
+    serialQueueWaits++;
+    const uint32_t start = millis();
+    while (commandQueueBytes > 0 && commandQueueBytes + held > COMMAND_QUEUE_SERIAL_BYTES &&
+           millis() - start < COMMAND_QUEUE_SERIAL_WAIT_MS)
+      vTaskDelay(pdMS_TO_TICKS(5));
+    if (commandQueueBytes > 0 && commandQueueBytes + held > COMMAND_QUEUE_SERIAL_BYTES) {
+      Serial.println("Command queue is full! Discarding command.");
+      free(block);
+      return;
+    }
+  }
+  __atomic_add_fetch(&commandQueueBytes, held, __ATOMIC_RELAXED);
   if (xQueueSend(commandQueue, &item, wait) != pdTRUE) {
     // If queue is full, free memory - the block, not item.cmd (it points past the lineage)
+    __atomic_sub_fetch(&commandQueueBytes, held, __ATOMIC_RELAXED);
     Serial.println("Command queue is full! Discarding command.");
     free(block);
   }
@@ -11623,7 +11651,9 @@ void loop() {
       itemPath.fromRepeat = inItem.seqRepeat;
       if (itemPath.depth)
         memcpy(itemPath.key, commandItemBlock(inItem.cmd, inItem.seqDepth), itemPath.depth * sizeof(uint32_t));
-      free(commandItemBlock(inItem.cmd, inItem.seqDepth));   // NOT inItem.cmd - it points past the lineage
+      char *blk = commandItemBlock(inItem.cmd, inItem.seqDepth);
+      __atomic_sub_fetch(&commandQueueBytes, (int32_t)heap_caps_get_allocated_size(blk), __ATOMIC_RELAXED);
+      free(blk);   // NOT inItem.cmd - it points past the lineage
     }
     // A String whose allocation fails comes back EMPTY (and c_str() NULL), not as an error. On an
     // exhausted heap that empty command fell through to processBroadcastCommand and on into
