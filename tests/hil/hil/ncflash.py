@@ -914,10 +914,15 @@ def parse_ota_status(lines):
 
 def ota_status(nc, timeout=4.0, tries=2):
     """?OTALOCAL,STATUS -> parse_ota_status(), with the '#L12' flush after it (NaviCore.cli). AssertionError when no
-    whole block (Running and Session) arrives in `tries`."""
+    whole block (Running and Session) arrives in `tries`.
+
+    The wait ends at the block's own Session line, not at the first 'Mode=' line: NaviCore mirrors a WebSocket
+    client's replies to USB, and the USB copy of a WS barrier's poke (its Mode= line) can land just after this command
+    goes out. It ended both tries of ncwifi.ws_line_framing's closing STATUS before the block arrived, which then came
+    whole twice (full run 20261224-124136)."""
     for _ in range(tries):
         try:
-            st = parse_ota_status(nc.cli("?OTALOCAL,STATUS", timeout=timeout))
+            st = parse_ota_status(nc.cli("?OTALOCAL,STATUS", until=r"Session:\s+(idle|ACTIVE)", timeout=timeout))
         except AssertionError:
             continue
         if st["running"] and st["active"] is not None:

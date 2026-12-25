@@ -210,14 +210,16 @@ def interleave_problem(got, line, dev):
 def frame_walk(data, frame):
     """Read `data` (a wire's bytes) as back-to-back copies of `frame` -> (offset of the first whole copy or -1, whole
     copies, problem or None). The bytes before the first copy must be the tail of a frame and the bytes after the last
-    the head of one: the window opened and closed mid-frame. Anything else is named: a copy that differs (which byte),
-    or stray bytes."""
+    the head of one: the window opened and closed mid-frame. The window's very first byte may be misread: a listen that
+    opens inside a byte takes a later bit for its start bit (full run 20261224-124136 read the frame's closing 0x00 as
+    0xFC, parity even by chance, then a whole frame in the same burst). Anything else is named: a copy that differs
+    (which byte), or stray bytes."""
     n = len(frame)
     i = data.find(frame)
     if i < 0:
         return -1, 0, "no whole copy of #L13's frame in the window"
     lead = None
-    if i >= n or (i and data[:i] != frame[-i:]):
+    if i >= n or (i > 1 and data[1:i] != frame[-(i - 1):]):
         lead = f"{i} bytes before the first copy are not the end of a frame"
     j, count = i, 0
     while data[j:j + n] == frame:
