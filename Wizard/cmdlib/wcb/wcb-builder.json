@@ -167,7 +167,7 @@
       "name": "WCB · Actions",
       "kind": "wcb-verb",
       "routing": { "class": "wcb-verb" },
-      "notes": "The WCB's own verbs that are actions rather than setup. ;V,/;VP, from WCB_Variables.cpp processSetVariable (volatile / persistent). ;P<port><us> from WCB.ino processPWMOutput: port 1-5, 500-2500 us, refused on a port another device uses. Serial text has no leading command character, so it goes out a serial port like any device-native string; being nothing but one free field, it is never decoded (it would match anything). The variable commands with fixed words (TOGGLE, INC, DEC) come before the general set, so a decoder that takes the first match names them right.",
+      "notes": "The WCB's own verbs that are actions rather than setup. ;V,/;VP, from WCB_Variables.cpp processSetVariable (volatile / persistent). ;P<port><us> from WCB.ino processPWMOutput: port 1-5, 500-2500 us, refused on a port another device uses. Serial text has no leading command character, so it goes out a serial port like any device-native string; being nothing but one free field, it is never decoded (it would match anything). The variable commands with fixed words (TOGGLE, INC, DEC) come before the general set, so a decoder that takes the first match names them right. ;R from WCB_SeqRepeat.cpp seqRepeatCommand (firmware from the storage-8mb branch): run a stored sequence now and then every 100-1800000 ms, at most 1-10000 times, until an IF-style condition holds; each run is fresh, so its IFs see current variables. Its STOP forms come before the start forms, and the UNTIL form before the plain one, for the same reason.",
       "commands": [
         { "id": "wcb.serialText", "name": "Send text to a serial port", "safety": "cosmetic", "encoder": "template", "category": "Serial",
           "template": "{text}",
@@ -211,7 +211,30 @@
             { "name": "port", "label": "Port", "enum": "wcb.pwmPort", "default": "1", "width": 1, "required": true },
             { "name": "us", "label": "Pulse width (500-2500 µs)", "type": "int", "min": 500, "max": 2500, "default": 1500, "required": true }
           ],
-          "examples": [";P11500"], "commentLabel": "PWM pulse" }
+          "examples": [";P11500"], "commentLabel": "PWM pulse" },
+        { "id": "wcb.seqRepeatStopAll", "name": "Stop every repeat", "safety": "config", "encoder": "template", "category": "Repeat",
+          "template": ";R,STOP", "params": [], "examples": [";R,STOP"], "commentLabel": "Stop repeats" },
+        { "id": "wcb.seqRepeatStop", "name": "Stop repeating a sequence", "safety": "config", "encoder": "template", "category": "Repeat",
+          "template": ";R{key},STOP",
+          "params": [ { "name": "key", "label": "Sequence", "source": "wcb.sequences", "pattern": "^[^,^]{1,15}$", "required": true } ],
+          "examples": [";Rpoll,STOP"], "commentLabel": "Stop repeat" },
+        { "id": "wcb.seqRepeatUntil", "name": "Repeat a sequence until a condition holds", "safety": "config", "encoder": "template", "category": "Repeat",
+          "template": ";R{key},{ms},{max},UNTIL,{until}",
+          "params": [
+            { "name": "key", "label": "Sequence", "source": "wcb.sequences", "pattern": "^[^,^]{1,15}$", "required": true },
+            { "name": "ms", "label": "Every (100-1800000 ms)", "type": "int", "min": 100, "max": 1800000, "default": 500, "required": true },
+            { "name": "max", "label": "At most (1-10000 runs)", "type": "int", "min": 1, "max": 10000, "default": 10, "required": true },
+            { "name": "until", "label": "Until (as IF: done=1, or a>=3,AND,b=0)", "pattern": "^[^^]+$", "default": "", "required": true }
+          ],
+          "examples": [";Rpoll,400,20,UNTIL,done=1"], "commentLabel": "Repeat until" },
+        { "id": "wcb.seqRepeat", "name": "Repeat a sequence", "safety": "config", "encoder": "template", "category": "Repeat",
+          "template": ";R{key},{ms},{max}",
+          "params": [
+            { "name": "key", "label": "Sequence", "source": "wcb.sequences", "pattern": "^[^,^]{1,15}$", "required": true },
+            { "name": "ms", "label": "Every (100-1800000 ms)", "type": "int", "min": 100, "max": 1800000, "default": 500, "required": true },
+            { "name": "max", "label": "At most (1-10000 runs)", "type": "int", "min": 1, "max": 10000, "default": 10, "required": true }
+          ],
+          "examples": [";Rpoll,500,10"], "commentLabel": "Repeat seq" }
       ]
     }
   ]
