@@ -212,19 +212,20 @@ this gets for a result past one reply, which it always got (Greg, 2026-10-23: ke
 
 ### The audit (2026-10-23)
 
-The largest each can be on a full board: 20 boards, 19 peers, a full 32,768-byte sequence store, 100 variables, every
+The largest each can be on a full board: 20 boards, 19 peers, a full sequence store (32,768 bytes; 122,880 bytes and
+1,000 sequences on the 8 MB table, [SEQUENCE_INVENTORY.md](SEQUENCE_INVENTORY.md) §3d), 100 variables, every
 counter at 2^32-1. The arithmetic for ?STATS and ETM is `buildStatsString` / `buildETMCharResultsString` (`WCB.ino`) at
 those sizes.
 
 | Path | Direction | Carried in | Limit | Largest on a full board | How it gets across |
 |---|---|---|---|---|---|
-| `?MGMT,PULL,<n>,P` config | target → requester | type 18 parts, each one session | `CFGP_MAX_PARTS` parts of 2,880 (`WCB_ConfigParts.h`): 64, 184,320 characters (16, 46,080, before) | under 142,000: sequences 98,488 (6,572 lines of the shortest keys and values, each its line + 10 as `^?SEQ,SAVE,`), variables 3,700, every other setting under 40,000 (they live in the 20 KB settings store) | in parts (§3); never TOOBIG |
+| `?MGMT,PULL,<n>,P` config | target → requester | type 18 parts, each one session | `CFGP_MAX_PARTS` parts of 2,880 (`WCB_ConfigParts.h`): 64, 184,320 characters (16, 46,080, before) | under 176,600: sequences 132,880 on the large store (122,880 bytes and 1,000 sequences, each its line + 10 as `^?SEQ,SAVE,` - the caps are set by this row, `WCB_SeqStore.h`), 98,488 on the small one (6,572 lines of the shortest keys and values); variables 3,700, every other setting under 40,000 (they live in the 20 KB settings store) | in parts (§3); never TOOBIG |
 | `?MGMT,PULL,<n>` config (no `,P`) | target → requester | type 6, one session | 2,912 | as above | as before: whole up to 2,912, else `CFGERR NOPARTS` - the answer of a requester that never asks for parts |
 | `?MGMT,STATS,<n>` | target → requester | type 9, one session | 2,912 (the `[ERROR] Result too large` text past it) | 4,548 with 19 peers and 20 reported rows at 4-digit counts; 6,587 with every counter at 2^32-1 and a special peer | in parts, type 32 (below) |
 | `?MGMT,ETM,CHAR,<n>` | target → requester | type 10, one session | 2,912 (the `[ERROR]` text) | 3,490 for 19 peers; 5,212 with 5-digit latencies and retries on every row | in parts, type 33 |
 | `?MGMT,SEQGET,<n>,<key>` | target → requester | type 16, one session | 2,912: `TOOBIG` for a value over 2,912 - 4 - its key | `<key>,OK,<value>` of 15 + 4 + 3,999 = 4,018 (`SEQ_VALUE_MAX`) | in parts, type 34 |
 | `?MGMT,SEQ,<n>` names | target → requester | type 14, or type 29 pages | 64 pages of 2,880 bytes of key text (`WCB_SeqNamesWire.h`) | 29,120 bytes (1,820 keys of 15 characters); 19,623 (6,572 of 1-2) | in pages ([SEQUENCE_INVENTORY.md](SEQUENCE_INVENTORY.md) §3); the WCB relay joins them in one heap buffer of the exact size and says so when the heap has no such block (a list over about 14 KB on an access-point W1) |
-| `?MGMT,FRAG` push, one session | requester → target | 226-byte chunks of 179 bytes | 16 chunks, 2,864 bytes (a released relay and target take no more; the Wizard refused a longer push) | a push is the config's diff: up to the whole config, under 142,000 | the Wizard sends it as several sessions of whole commands (`planRelayPush`, below) |
+| `?MGMT,FRAG` push, one session | requester → target | 226-byte chunks of 179 bytes | 16 chunks, 2,864 bytes (a released relay and target take no more; the Wizard refused a longer push) | a push is the config's diff: up to the whole config, under 176,600 | the Wizard sends it as several sessions of whole commands (`planRelayPush`, below) |
 | `?MGMT,FRAG`, one command longer than a session | requester → target | one session | 16 chunks | a `?SEQ,SAVE` of a 15-character key and 3,999 characters: 4,025 bytes, 23 chunks | one long session: a relay forwards 24 chunks (`MGMT_FWD_MAX_CHUNKS`), a target on either chip takes 24 (`MGMT_RX_MAX_CHUNKS`), and each says so in its WDP capability tags (classic `mgmt.fwd24`, S3 `mgmt.rx24`, which implies forwarding 24), which the Wizard reads; a classic ESP32 cannot run a command that long (a `?SEQ,SAVE` costs about 7 times its length in heap, so it stops near 2,400 characters, under 16 chunks) |
 | `?MGMT,FRAG` chunk | requester → relay | one serial line | 179 BYTES (the relay refuses a longer chunk) | - | the Wizard cuts chunks by UTF-8 bytes (`utf8Chunks`); it cut them by JavaScript characters, so a chunk with an `é` in it was 180 bytes and refused. And no chunk but the last ends in whitespace: the chunk ends its relay line, which the relay trims (`processIncomingSerial`, the WebSocket reader), so a cut just after a space dropped it from the command |
 | `?MGMT,FRAG` single-chunk ETM shortcut | relay → target | one ETM command | 198 bytes, 186 under `?ETM,CHKSM` | - | the Wizard sends one chunk only up to 186 bytes (`MGMT_SINGLE_MAX`); a longer single command goes as a session of 179-byte chunks |
@@ -352,8 +353,10 @@ or two (`confirmWcbNumberTaken`): the two boards will share one number and radio
 two steps the rest may reach the other board too. Cancel has the focus (Enter, Escape and a click outside cancel too);
 Cancel sends nothing.
 
-Between sessions the Wizard waits `max(2.5 s, 250 ms per ?SEQ,SAVE / CLEAR + 25 ms per other command)`: the target runs
-what it queued, and a session that lost a chunk is given up (the target's 2 s busy guard) before the next arrives, so one
+Between sessions the Wizard waits `max(2.5 s, 250 ms per ?SEQ,SAVE / CLEAR + 25 ms per other command)`, or 1 s per
+`?SEQ,SAVE / CLEAR` to a board on the large sequence store or one that has not said which store it has
+(`_relaySeqSaveMs`: a replace rewrites the whole store file, up to 120 KB there; extrapolated from the 32 KB store, not
+measured): the target runs what it queued, and a session that lost a chunk is given up (the target's 2 s busy guard) before the next arrives, so one
 lost chunk costs that session, as it costs a one-session push today, never the next one too. A session is sent once,
 unacknowledged, as before.
 
@@ -373,6 +376,7 @@ or not at all (a failed String append used to run it with a chunk missing).
 
 | Date | Commit | Change |
 |---|---|---|
+| 2026-12-06 | branch `storage-8mb` | §10: the largest config is the large sequence store's (the 8 MB table's `wcbfs`): 122,880 bytes and 1,000 sequences make 132,880 characters in the pull, 176,580 with everything else, inside the 64 parts. Those caps were chosen to fit this row. A relay push waits four times as long per `?SEQ,SAVE` to a board on the large store or one that has not said which, since a replace rewrites the whole store file. |
 | 2026-10-23 | — | §10: a renumber in more than one session goes in two steps with a restart between, through a WCB or a WcbMgmt relay alike: `?WCB,<new>^?reboot` to the old number, then, once the relay's `?WDP,DUMP` shows the board under the new number (`_awaitBoardAs`, 45 s, else the push stops and says so), the rest as a push of its own to the new number, two chunks a session (a one-chunk session needs the new number in the relay's peer table). It replaces the same-day broadcast version, which could not cross a WcbMgmt relay and ran the rest under a number its address did not match. A number another board has is asked about, not refused (`confirmWcbNumberTaken`, Cancel the default), by USB too and for one session too. After a relay renumber the board shows once, under its new number (`_moveRemoteBoardToNumber`). The ESP32-S3 advertises `mgmt.rx24` alone (rx implies forwarding). |
 | 2026-10-23 | — | §10: a board-number change too long for one session is no longer refused (Greg: "do in two steps"): `?WCB,<new>` opens the first session, addressed to the old number, and every later session goes to the new number, two chunks at least, since a WCB relay sends a one-chunk session to the address of the number it names, which the board takes only at its restart. Refused only through a WcbMgmt relay (it sends every chunk to that address) or onto a number another board has (every board on it would run the later sessions). The Wizard never ends a chunk but the last on whitespace: the relay trims the end of every line, and a cut just after a space dropped it from the command. |
 | 2026-10-23 | — | §10: the long relay session is decided by a capability flag, not a build date (Greg): every WCB advertises WDP capability tags (`mgmt.fwd24`; `mgmt.rx24` on the ESP32-S3, WDP_DESIGN.md §3) and the Wizard sends one command longer than a session as one long session only where the target's `mgmt.rx` and the relay's `mgmt.fwd` cover it (`RELAY_LONG_SINCE` removed; a board whose tags it has not seen gets one session at most). |

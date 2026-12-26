@@ -23,9 +23,12 @@
 #include "../EspSoftwareSerial/SoftwareSerial.h"   // WCB: the vendored copy (tracker #78)
 #include <Wire.h>
 
-// WCB patch: was 32. A <QD,...> dataframe body with 3-digit emotions, a 4-digit
-// WAV count, a float duration and two playing file numbers runs ~50 characters.
-#define HCR_BUFFER_SIZE 64
+// WCB patch: was 32. A <QD,...> dataframe body runs ~50 characters, and a WAV-list
+// reply <QL,...> carries a file name: 186 holds a 185-character frame, the longest the
+// WCB forwards to the mesh (hcrfwd::MAX_FRAME, WCB_HcrForward.h). receive() still
+// drains at most HCR_RX_DRAIN bytes per update().
+#define HCR_BUFFER_SIZE 186
+#define HCR_RX_DRAIN    64
 
 #ifndef HCR_BAUD_RATE
 #define HCR_BAUD_RATE 9600

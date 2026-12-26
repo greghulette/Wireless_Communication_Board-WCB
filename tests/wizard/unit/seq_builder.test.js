@@ -203,6 +203,61 @@ test('analyze: a timed sequence started mid-way stops this one; a self-recall is
   assert.ok(run([ev(0, ';Cnope', { id: 1 })], 'main').some(w => /No sequence "nope"/.test(w.text)));
 });
 
+test('repeat: ;R<key>,<ms>,<max>[,UNTIL,<cond>] reads as the board reads it (WCB_SeqRepeat.cpp), its stop and list forms too, and never a routed one', () => {
+  const ch = { cmd: ';', func: '?', delim: '^' };
+  assert.deepStrictEqual(SB.sbRepeatOf(';Rpoll,400,20', ch), { key: 'poll', ms: 400, max: 20, until: null, bad: false });
+  assert.deepStrictEqual(SB.sbRepeatOf(';rpoll,400,20,until,a=1,AND,b>2', ch),
+                         { key: 'poll', ms: 400, max: 20, until: 'a=1,AND,b>2', bad: false });
+  assert.deepStrictEqual(SB.sbRepeatOf(';Rpoll,STOP', ch), { key: 'poll', stop: true });
+  assert.deepStrictEqual(SB.sbRepeatOf(';R,STOP', ch), { key: '', stop: true });
+  assert.deepStrictEqual(SB.sbRepeatOf(';R', ch), { key: '', list: true });
+  for (const t of [';Rpoll', ';Rpoll,400', ';Rpoll,x,20', ';Rpoll,400,20,WHILE,a=1', ';Rpoll,400,20,UNTIL', ';R,400,20'])
+    assert.strictEqual(SB.sbRepeatOf(t, ch).bad, true, t);
+  assert.strictEqual(SB.sbRepeatOf(';W2,;Rpoll,400,20', ch), null);
+  assert.strictEqual(SB.sbRepeatOf(';Cpoll', ch), null);
+  assert.strictEqual(SB.sbRepeatOf(':Rpoll,400,20', { cmd: ':' }).key, 'poll');   // a board's own command character
+  assert.strictEqual(SB.sbLaneOf(';Rpoll,400,20', { self: 1 }).name, 'Sequences');
+});
+
+test('analyze: a repeat the board would refuse is an error, one of a missing sequence a warning, and one of a timed sequence says each run replaces the running chain', () => {
+  const seqs = { sub: ';M11^;T500^;M12', flat: ';M11^;M12' };
+  const run = (events, key = 'main') => SB.sbAnalyze({ events, markers: [] },
+    { key, value: compile(events), seqValue: (k) => (k in seqs ? seqs[k] : null) });
+  const errors = (cmd) => run([ev(0, cmd, { id: 1 })]).filter(w => w.level === 'error').map(w => w.text);
+  assert.deepStrictEqual(errors(';Rflat,400,20,UNTIL,a=1'), []);
+  assert.deepStrictEqual(errors(';Rflat,STOP'), []);
+  assert.ok(/is not a repeat the board takes/.test(errors(';Rflat,400')[0]));
+  assert.ok(/100 ms to 30 minutes/.test(errors(';Rflat,99,20')[0]));
+  assert.ok(/1 to 10,000/.test(errors(';Rflat,400,0')[0]));
+  // The library names every form (cmdlib/wcb wcb-actions, kept in NaviCore): its composer's fields fill these back.
+  assert.deepStrictEqual(decode(';Rpoll,400,20'), { board: 'wcb-actions', cmd: 'wcb.seqRepeat',
+    values: { key: 'poll', ms: '400', max: '20' }, route: { wcb: 0, port: null, alias: false } });
+  assert.deepStrictEqual(decode(';Rpoll,400,20,UNTIL,a=1,AND,b>2').values, { key: 'poll', ms: '400', max: '20', until: 'a=1,AND,b>2' });
+  assert.strictEqual(decode(';Rpoll,400,20,UNTIL,a=1').cmd, 'wcb.seqRepeatUntil');
+  assert.strictEqual(decode(';Rpoll,STOP').cmd, 'wcb.seqRepeatStop');
+  assert.strictEqual(decode(';R,STOP').cmd, 'wcb.seqRepeatStopAll');
+  assert.ok(/repeats this sequence itself/.test(errors(';Rmain,400,20')[0]));
+  assert.ok(run([ev(0, ';Rnope,400,20', { id: 1 })]).some(w => w.level === 'warn' && /No sequence "nope"/.test(w.text)));
+  const timed = run([ev(0, ';Rsub,400,20', { id: 1 }), ev(100, ';M13', { id: 2 })]).find(w => /delays of its own/.test(w.text));
+  assert.ok(timed && timed.level === 'warn' && /its steps after that never run/.test(timed.text));
+  assert.ok(!run([ev(0, ';Rflat,400,20', { id: 1 }), ev(100, ';M13', { id: 2 })]).some(w => /delays of its own/.test(w.text)));
+  // A malformed UNTIL: the board refuses the repeat at its start.
+  assert.ok(/malformed UNTIL condition \("lift==1" compares with "=1"/.test(errors(';Rflat,400,20,UNTIL,lift==1')[0]));
+  assert.deepStrictEqual(errors(';Rflat,400,20,UNTIL,lift=true'), []);
+});
+
+test('conditions read as the board reads them (evaluateIfCondition, WCB_Variables.cpp): the value an int32 or true/false, the operator the first one found, AND/OR between terms; a malformed IF is an error, since the board skips its step', () => {
+  for (const ok of ['a=1', 'a!=1', 'x>-5', 'x<=+7', 'lift=TRUE', 'lift=false', 'a=1,AND,b>2', 'a=1,,OR,b<=3', 'x=-2147483648'])
+    assert.strictEqual(SB.sbCondProblem(ok), '', ok);
+  for (const [bad, why] of [['lift==1', /"=1"/], ['lift=', /nothing/], ['lift=on', /"on"/], ['x=2147483648', /not a number/],
+                            ['lift', /no operator/], ['=1', /names no variable/], ['a=1,b=2', /no AND or OR/],
+                            ['a=1,AND', /ends in AND/], ['OR,a=1', /OR is misplaced/], ['', /empty/]])
+    assert.ok(why.test(SB.sbCondProblem(bad)), `${bad}: ${SB.sbCondProblem(bad)}`);
+  const errs = SB.sbAnalyze({ events: [ev(0, ';M11', { id: 1, conds: ['lift==1'] })], markers: [] }, { value: '' })
+    .filter(w => w.level === 'error').map(w => w.text);
+  assert.ok(errs.some(t => /IF condition lift==1 .* is malformed/.test(t)), errs.join(' | '));
+});
+
 test('analyze: the delimiter, a delay or an IF as a command, value verbs in a timed chain, length', () => {
   const run = (events) => SB.sbAnalyze({ events, markers: [] }, { value: compile(events) }).filter(w => w.level === 'error');
   assert.strictEqual(run([ev(0, ';S1a^b', { id: 1 })]).length, 1);

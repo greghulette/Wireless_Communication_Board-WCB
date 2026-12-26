@@ -1,0 +1,28 @@
+# WCB partition table for boards with 8 MB of flash or more (every revision in PCB/:
+# V2.4 ESP32-PICO-MINI-02-N8R2, V3.1/V3.2 ESP32-S3 N8R2; a 16 MB S3 takes it too).
+#
+# Rows 0-5 are BYTE-IDENTICAL to the stock esp32 "min_spiffs" table every WCB build
+# compiles with (Code/bin/build.sh). Nothing moves: NVS, the OTA slots, and the
+# 128 KB "spiffs" partition holding a board's sequence store (/seqs) stay where they
+# are, so an OTA from either table keeps working and saved settings survive the
+# switch. build.sh refuses to publish if gen_esp32part's first six entries differ
+# from the compiled min_spiffs table's.
+#
+# Row 6 "wcbfs" fills the 4 MB above 0x400000 that min_spiffs leaves unused, as a
+# second LittleFS. The sequence store moves into it at the first boot that finds it
+# (Code/WCB/WCB_SeqStore.cpp, docs/SEQUENCE_INVENTORY.md 3d).
+#
+# Not compiled in. build.sh turns this file into the _part_8MB.bin artifacts beside
+# the min_spiffs _part.bin, and only the Wizard's flasher writes it - after reading
+# the chip's real flash size, with the 8 MB bootloader (Wizard/flasher.js). A table
+# that reaches past the flash a board's bootloader declares cannot be read, so a
+# 4 MB board must never get this one, and the firmware checks before it mounts.
+#
+# Name,   Type, SubType,  Offset,   Size,     Flags
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xe000,   0x2000,
+app0,     app,  ota_0,    0x10000,  0x1E0000,
+app1,     app,  ota_1,    0x1F0000, 0x1E0000,
+spiffs,   data, spiffs,   0x3D0000, 0x20000,
+coredump, data, coredump, 0x3F0000, 0x10000,
+wcbfs,    data, spiffs,   0x400000, 0x400000,

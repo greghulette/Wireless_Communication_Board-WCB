@@ -597,7 +597,10 @@ REALTEK_PROCESS = "StatusBarApp"     # the Realtek utility's menu-bar app (/Libr
 QUARTZ_PYTHON = os.path.expanduser("~/.venvs/benchcam/bin/python")   # a Python with pyobjc's Quartz (the camera's venv)
 REALTEK_JOIN_S = 45.0     # a click to a proved board: the TP-Link took ~5 s to WCB1, then the board must answer
 # The menu's network items are custom views: a scripted AXPress, a System Events click at their position and type-to-
-# select all left the adapter where it was (2026-10-07); a real mouse event at the item's centre joins.
+# select all left the adapter where it was (2026-10-07); a real mouse event at the item's centre joins. The item's
+# position is read until two reads 0.3 s apart agree (5 more at most): the first move after the adapter sat on one
+# access point for a long time is the one whose click went unanswered (2026-12-21, below _realtek_move), and a menu
+# still laying itself out would put the click beside the item.
 _REALTEK_MENU = """on run argv
 	set want to item 1 of argv
 	tell application "System Events" to tell process "StatusBarApp"
@@ -620,9 +623,42 @@ _REALTEK_MENU = """on run argv
 			return "ABSENT"
 		end if
 		set {px, py} to position of menu item want of m
+		repeat 5 times
+			delay 0.3
+			set {qx, qy} to position of menu item want of m
+			if qx = px and qy = py then exit repeat
+			set {px, py} to {qx, qy}
+		end repeat
 		set {sw, sh} to size of menu item want of m
 		return "AT " & ((px + (sw div 2)) as text) & " " & ((py + (sh div 2)) as text)
 	end tell
+end run"""
+# The utility's join dialog ('This network "..." requires a WPA2-PSK AES password.', buttons Cancel / Join / Show
+# Networks) is a window of StatusBarApp, read through System Events on whichever display it opened: on 2026-12-22 one
+# for a network nothing here chose sat on the built-in display, with the run's GUI and the menu bar on it, while the
+# other display looked clear. Only static texts are read, never a text field, and Cancel is the only button pressed.
+_REALTEK_DIALOGS = """on run argv
+	set cancelIt to (item 1 of argv) is "cancel"
+	set out to {}
+	tell application "System Events" to tell process "StatusBarApp"
+		repeat with w in (every window)
+			try
+				if (name of every button of w) contains "Join" then
+					set t to ""
+					try
+						repeat with s in (every static text of w)
+							set v to value of s
+							if v is not missing value then set t to t & (v as text) & " "
+						end repeat
+					end try
+					set end of out to "DIALOG " & t
+					if cancelIt then click button "Cancel" of w
+				end if
+			end try
+		end repeat
+	end tell
+	set AppleScript's text item delimiters to linefeed
+	return out as text
 end run"""
 _QUARTZ_CLICK = """import sys, time, Quartz
 x, y = float(sys.argv[1]), float(sys.argv[2])
@@ -708,6 +744,36 @@ def _realtek_click(item, what):
         raise AssertionError("the click on the Realtek menu failed: " + (p.stderr.strip().splitlines() or ["?"])[-1][-160:])
 
 
+def realtek_join_dialogs(cancel=False):
+    """The join dialogs the Realtek utility has open, on any display -> [their text] (each one's static texts: 'This
+    network "..." requires a ... password.'); cancel=True presses each one's Cancel. [] when there is none, or when
+    System Events cannot be asked: the menu itself then says why (_realtek_menu)."""
+    try:
+        p = subprocess.run(["osascript", "-", "cancel" if cancel else "look"], input=_REALTEK_DIALOGS,
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if p.returncode:
+        return []
+    return [x[len("DIALOG "):].strip() for x in p.stdout.splitlines() if x.startswith("DIALOG")]
+
+
+def _realtek_clear_dialogs(bench, ssid, whose):
+    """Cancel every join dialog the Realtek utility has open -> True when one asked for `ssid`'s password. One for any
+    other network is a join nobody here chose (the utility looking for a network after its own went away); left open,
+    the menu's next click can go to the dialog instead (2026-12-22). Notes what it cancelled, never quoting a name."""
+    texts = realtek_join_dialogs(cancel=True)
+    mine = [t for t in texts if f'"{ssid}"' in t]
+    others = len(texts) - len(mine)
+    if bench is not None:
+        if others:
+            bench.note(f"the Realtek utility had {others} join dialog(s) open for another network's password - a join "
+                       f"nothing here chose: cancelled")
+        if mine:
+            bench.note(f"the Realtek utility asked for {whose} network's password: cancelled")
+    return bool(mine)
+
+
 REALTEK_APPEAR_S = 30.0   # how long a network the menu does not list gets, rescanning, before realtek_pick gives up
 REALTEK_SCAN_SETTLE_S = 8.0
 
@@ -752,19 +818,27 @@ def _realtek_scan_click():
 def realtek_scan(settle_s=REALTEK_SCAN_SETTLE_S):
     """A scan through the Realtek menu, then the networks it lists -> ([name], fresh): fresh when its 'Scan Networks...'
     was clicked, else the utility's own list (_realtek_scan_click) after the same settle. The menu shows names only:
-    whether a network is open cannot be read there."""
+    whether a network is open cannot be read there. A join dialog the utility has open is cancelled first
+    (_realtek_clear_dialogs)."""
+    realtek_join_dialogs(cancel=True)
     fresh = _realtek_scan_click()
     time.sleep(settle_s)
     return [x for x in realtek_networks() if x not in REALTEK_OWN_ITEMS and not x.startswith("USB-WiFi:")], fresh
 
 
+def _realtek_why_not(name, reach, identify):
+    """None when adapter `name` holds a 192.168.4.x address, `reach` takes a connect, and identify(name) proves the
+    board; else the first of those that is missing, in words."""
+    if not next((a for a in ipv4(name) if a.startswith("192.168.4.")), None):
+        return f"{name} held no 192.168.4.x address"
+    if reach_wait(*reach, timeout=0) is None:
+        return f"{reach[0]}:{reach[1]} took no connect"
+    return identify(name)
+
+
 def _realtek_there(name, reach, identify):
     """Adapter `name` holds a 192.168.4.x address, `reach` takes a connect, and identify(name) proves the board."""
-    if not next((a for a in ipv4(name) if a.startswith("192.168.4.")), None):
-        return False
-    if reach_wait(*reach, timeout=0) is None:
-        return False
-    return identify(name) is None
+    return _realtek_why_not(name, reach, identify) is None
 
 
 REALTEK_LEAVE_S = 12.0    # after a click, how long to wait for the old access point to stop answering before proving
@@ -783,16 +857,54 @@ def _realtek_left(reach, timeout=REALTEK_LEAVE_S):
     return False
 
 
+REALTEK_CLICKS = 3        # clicks one move may take: two that took (the waits below), plus one that did not
+
+
 def _realtek_move(bench, name, ssid, whose, reach, identify):
     """Click `ssid`, let the adapter leave the access point it was on, and wait for the proof; once more after half the
-    wait -> seconds it took, or None."""
+    wait -> (seconds it took, None), or (None, what each click came to). A click after which the access point the
+    adapter was on still answers REALTEK_LEAVE_S later did not take - the adapter never moved - so the next click
+    comes then, not after a wait that could not be met: ws.line_framing's first move from NaviCore's access point to
+    W1's, after the adapter had sat on NaviCore's since the run began, failed both clicks in 93 s, the time two clicks
+    take that each wait out REALTEK_LEAVE_S (run 20261221-210639); the full run's first such move took 43.5 s, a first
+    click that did nothing and a second that joined (20261221-084901); every later move took about 8 s.
+    Before each click any join dialog the utility has open is cancelled, and after a click that did not prove the board
+    the dialogs are looked at again: one asking for `ssid`'s password means the utility has none saved for it (it
+    dropped WCB1's after a failed join, 2026-10-14), so the move stops there and says so - the harness never types a
+    password. On 2026-12-22 a dialog for a network nothing here chose had sat open since the night before."""
     t0 = time.monotonic()
-    for wait_s in (REALTEK_JOIN_S / 2, REALTEK_JOIN_S):
+    waits, said = [REALTEK_JOIN_S / 2, REALTEK_JOIN_S], []
+    asked = (f"the Realtek utility asked for {whose} network's password, so it has none saved for it (cancelled; "
+             f"choose that network once in the Realtek menu and type it there - the harness never types a password)")
+    for click in range(1, REALTEK_CLICKS + 1):
+        if not waits:
+            break
+        _realtek_clear_dialogs(bench, ssid, whose)
+        was_on = reach_wait(*reach, timeout=0) is not None
         realtek_pick(ssid, whose)
-        _realtek_left(reach)
-        if wait(lambda: _realtek_there(name, reach, identify), wait_s, step=2.0):
-            return time.monotonic() - t0
-    return None
+        if was_on and not _realtek_left(reach):
+            why = _realtek_why_not(name, reach, identify)
+            if why is None:      # already the board asked for: the same 192.168.4.1 answered on both sides
+                return time.monotonic() - t0, None
+            if _realtek_clear_dialogs(bench, ssid, whose):
+                said.append(f"click {click}: {asked}")
+                break
+            said.append(f"click {click}: the access point it was on still answered {REALTEK_LEAVE_S:.0f} s later "
+                        f"({why})")
+            continue
+        wait_s, last = waits.pop(0), ["never looked at"]
+
+        def proved():
+            last[0] = _realtek_why_not(name, reach, identify)
+            return last[0] is None
+        if wait(proved, wait_s, step=2.0):
+            return time.monotonic() - t0, None
+        if _realtek_clear_dialogs(bench, ssid, whose):
+            said.append(f"click {click}: {asked}")
+            break
+        said.append(f"click {click}: {'left the access point it was on, then ' if was_on else ''}not proved within "
+                    f"{wait_s:.0f} s ({last[0]})")
+    return None, "; ".join(said)
 
 
 @contextlib.contextmanager
@@ -811,14 +923,14 @@ def realtek_on_ap(bench, problems, ssid, whose, reach, identify, home=None):
     if _realtek_there(name, reach, identify):
         bench.note(f"adapter {name}: already on {whose} access point")
     else:
-        took = _realtek_move(bench, name, ssid, whose, reach, identify)
+        took, clicks = _realtek_move(bench, name, ssid, whose, reach, identify)
         if took is None:
             # 2026-10-14: after W1's access point failed a join (its heap was exhausted), the Realtek utility dropped
-            # the saved WCB1 password and waited for one to be typed. That prompt is invisible from here - a screenshot
-            # without Screen Recording shows only the wallpaper, and StatusBarApp lists no window - so say where to look.
-            raise AssertionError(f"{name} was not proved on {whose} access point within {REALTEK_JOIN_S:.0f} s of "
-                                 f"choosing it in the Realtek menu (twice) - if this repeats, look at the Mac's screen: "
-                                 f"the Realtek utility may be waiting for that network's password to be typed")
+            # the saved WCB1 password and waited for one to be typed. A screenshot without Screen Recording shows only
+            # the wallpaper, but System Events lists that dialog as a StatusBarApp window on either display (seen
+            # 2026-12-22), so _realtek_move looks for it after every click that failed and says so in `clicks`.
+            raise AssertionError(f"{name} was not proved on {whose} access point after choosing it in the Realtek "
+                                 f"menu ({clicks})")
         bench.note(f"adapter {name}: moved to {whose} access point through the Realtek menu, proved {took:.1f} s after "
                    f"the click")
     _remember_spare(name)
@@ -828,11 +940,11 @@ def realtek_on_ap(bench, problems, ssid, whose, reach, identify, home=None):
         if home is not None and home[0] != ssid:
             hssid, hwhose, hident = home
             try:
-                took = _realtek_move(bench, name, hssid, hwhose, reach, hident)
+                took, clicks = _realtek_move(bench, name, hssid, hwhose, reach, hident)
             except AssertionError as e:
                 took, err = None, str(e)
             else:
-                err = f"not proved there within {REALTEK_JOIN_S:.0f} s of choosing it in the Realtek menu (twice)"
+                err = f"not proved there after choosing it in the Realtek menu ({clicks})"
             if took is None:
                 problems.append(f"{name} did not go back to {hwhose} access point: {err}")
                 bench.note(problems[-1])

@@ -12,8 +12,10 @@
 //     ;VP,<name>,<...same verbs...>                        persistent — saved to NVS
 //   Manage (config):       ?VAR,LIST | ?VAR,GET,<name> | ?VAR,SET,<name>,<v> (persistent)
 //                          | ?VAR,CLEAR,<name|ALL>
-//   Conditional (runtime): IF,<name><op><int>[,AND|OR,<name><op><int> ...]
+//   Conditional (runtime): IF,<name><op><v>[,AND|OR,<name><op><v> ...]
 //                          op = =  !=  <  >  <=  >=   (gates the next ^ command)
+//                          v  = an integer, or true/false (1/0). Anything else is
+//                               malformed, and a malformed IF skips its command.
 //
 //   - signed 32-bit int values; "boolean" is just 0 / non-zero.
 //   - names 1-15 chars, case-sensitive, [A-Za-z0-9_] only.
@@ -54,6 +56,10 @@ void processVarConfig(const String &args);
 //         false -> skip the next command.
 // On a malformed expression it returns false (fail-safe: skip) and prints why.
 bool evaluateIfCondition(const String &expr);
+// The same, and bad says the expression was malformed (no operator, no name, a misplaced AND/OR) rather than false -
+// so a ;R UNTIL can be refused when the repeat starts, not run to its maximum on a typo. A variable that does not
+// exist yet reads 0 and is not malformed.
+bool evaluateIfCondition(const String &expr, bool &bad);
 
 // True if a TRIMMED chain token is an IF token ("IF," any case). IF gating is
 // resolved at INVOKE time inside the two canonical chain splitters

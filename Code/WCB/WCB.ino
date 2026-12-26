@@ -26,7 +26,7 @@ ____    __    ____  __  .______       _______  __       _______      _______.   
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 ///*****                                                                                                         *****////
 ///*****                                          Created by Greg Hulette.                                      *****////
-///*****                                          Version 7.1.2_281458ROCT2026                                  *****////
+///*****                                          Version 7.2.0_250250RDEC2026                                  *****////
 ///*****                                                                                                        *****////
 ///*****                                 So exactly what does this all do.....?                                 *****////
 ///*****                       - Receives commands via Serial or ESP-NOW                                        *****////
@@ -86,6 +86,7 @@ ____    __    ____  __  .______       _______  __       _______      _______.   
 #include <HardwareSerial.h>
 #include "WCB_Storage.h"
 #include "WCB_SeqStore.h"   // stored sequences: their own store, not NVS
+#include "WCB_SeqRepeat.h"  // ;R: repeat a stored sequence (slots served from loop())
 #include <WcbCmd.h>          // shared ;M/;A/;L/;H/;D → native-byte translators (WCBCMD_VERSION); the SAME lib NaviCore compiles
 #include "WCB_Maestro.h"
 #include "WCB_MP3.h"
@@ -203,7 +204,7 @@ bool debugPWMEnabled = false;
 bool debugPWMPassthrough = false;  // Debug flag for PWM passthrough operations
 // WCB Board HW and SW version Variables
 int wcb_hw_version = 0;  // Default = 0, Version 1.0 = 1 Version 2.1 = 21, Version 2.3 = 23, Version 2.4 = 24, Version 3.1 = 31, Version 3.2 = 32
-String SoftwareVersion = "7.1.2_281458ROCT2026";
+String SoftwareVersion = "7.2.0_250250RDEC2026";
 
 // ESP-NOW Statistics
 unsigned long espnowSendAttempts = 0;
@@ -1349,6 +1350,7 @@ typedef struct {
   uint8_t seqDepth;   // entries in this command's sequence lineage (0 = top-level). The lineage itself -
                       // seqDepth uint32_t hashes - sits IN FRONT of cmd in the same allocation, so whatever
                       // dequeues an item frees commandItemBlock(), NEVER item.cmd.
+  bool seqRepeat;     // the lineage's SeqPath::fromRepeat: it began at a repeat's pass (;R, WCB_SeqRepeat.cpp)
 } CommandQueueItem;
 static_assert(sizeof(CommandQueueItem) <= 12, "commandQueue has 200 slots - every byte here costs 200");
 // Start of an item's allocation: the lineage hashes sit IN FRONT of cmd (enqueueCommand). Plain parameters, not
@@ -1356,6 +1358,11 @@ static_assert(sizeof(CommandQueueItem) <= 12, "commandQueue has 200 slots - ever
 static inline char *commandItemBlock(char *cmd, uint8_t depth) { return cmd - (size_t)depth * sizeof(uint32_t); }
 
 static QueueHandle_t commandQueue = nullptr;
+// Heap the queued commands hold, by heap_caps_get_allocated_size of each item's block: added before the send, taken
+// off at the dequeue (or a failed send). Signed: the loop can dequeue an item before its sender has added it.
+static volatile int32_t commandQueueBytes = 0;
+static volatile uint32_t serialQueueWaits = 0;
+uint32_t commandQueueSerialWaits() { return serialQueueWaits; }
 
 // Whether the command queue can take every command a received ETM payload holds: one slot per delimiter-separated
 // token, an upper bound (a ;T chain goes to its own queue and needs none). Read on the WiFi task before the ACK, so a
@@ -2391,6 +2398,12 @@ String buildStatsString() {
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
   out += buf;
+  if (commandQueueSerialWaits() > 0) {
+    // Printed only when non-zero, like the lines below: serial input that found the queue holding its byte budget.
+    snprintf(buf, sizeof(buf), "Command queue: serial input waited %lu time(s) for its %u-byte budget\n",
+             (unsigned long)commandQueueSerialWaits(), (unsigned)COMMAND_QUEUE_SERIAL_BYTES);
+    out += buf;
+  }
   if (wcbEspNowDropped() > 0) {
     // Frames wcbEspNowSend gave up: the radio's queue stayed full for its whole wait (WCB_EspNow.h).
     // Printed only when non-zero, like the overflow line below.
@@ -2918,6 +2931,7 @@ void enqueueCommand(const char *cmd, size_t cmdLen, int sourceID, int originEspn
   }
   if (pathBytes) memcpy(block, seqCurPath.key, pathBytes);
   item.seqDepth = depth;
+  item.seqRepeat = depth && seqCurPath.fromRepeat;
   item.cmd = block + pathBytes;
 
   memcpy(item.cmd, cmd, cmdLen);
@@ -2926,10 +2940,27 @@ void enqueueCommand(const char *cmd, size_t cmdLen, int sourceID, int originEspn
   // Attempt to enqueue. Only the serial reader may wait for room: it is its own task, and a pasted ?backup of more
   // than 200 tokens lost everything past the queue's capacity, one "queue is full" line per token (WCB coverage
   // re-scan #24). The loop task drains this queue, so it never waits on it, and the WiFi task never blocks (rule 11).
-  const TickType_t wait = (serialCommandTaskHandle && xTaskGetCurrentTaskHandle() == serialCommandTaskHandle)
-                              ? pdMS_TO_TICKS(2000) : 0;
+  const bool serialReader = serialCommandTaskHandle && xTaskGetCurrentTaskHandle() == serialCommandTaskHandle;
+  const TickType_t wait = serialReader ? pdMS_TO_TICKS(2000) : 0;
+  const int32_t held = (int32_t)heap_caps_get_allocated_size(block);
+  // The serial reader also waits while the queue holds COMMAND_QUEUE_SERIAL_BYTES of heap (WCB_Storage.h) - unless it
+  // is empty, so a single command longer than that still goes in.
+  if (serialReader && commandQueueBytes > 0 && commandQueueBytes + held > COMMAND_QUEUE_SERIAL_BYTES) {
+    serialQueueWaits++;
+    const uint32_t start = millis();
+    while (commandQueueBytes > 0 && commandQueueBytes + held > COMMAND_QUEUE_SERIAL_BYTES &&
+           millis() - start < COMMAND_QUEUE_SERIAL_WAIT_MS)
+      vTaskDelay(pdMS_TO_TICKS(5));
+    if (commandQueueBytes > 0 && commandQueueBytes + held > COMMAND_QUEUE_SERIAL_BYTES) {
+      Serial.println("Command queue is full! Discarding command.");
+      free(block);
+      return;
+    }
+  }
+  __atomic_add_fetch(&commandQueueBytes, held, __ATOMIC_RELAXED);
   if (xQueueSend(commandQueue, &item, wait) != pdTRUE) {
     // If queue is full, free memory - the block, not item.cmd (it points past the lineage)
+    __atomic_sub_fetch(&commandQueueBytes, held, __ATOMIC_RELAXED);
     Serial.println("Command queue is full! Discarding command.");
     free(block);
   }
@@ -7709,10 +7740,12 @@ void processLocalCommand(const String &message) {
     // NEW FORMAT COMMANDS
     // ========================================
 
-    // --- ?STOP --- stops the running timer chain. A typed whole line is caught before the queue
+    // --- ?STOP --- stops the running timer chain, and ends every repeat (;R) unless a repeat's own pass runs it
+    // (seqRepeatOnStop reads this command's lineage). A typed whole line is caught before the queue
     // (processSerialCommandHelper) and a ?STOP group by the timer engine, but one from the mesh, a FRAG or a plain chain
     // lands here - and fell into the legacy 's' catch-all below, ACKed and ignored (WCB coverage re-scan #9).
     if (rootUpper == "STOP" && args.length() == 0) {
+        seqRepeatOnStop(seqCurPath);
         stopTimerSequence();
         return;
     }
@@ -8721,6 +8754,9 @@ void processLocalCommand(const String &message) {
         printBackupConfig();
     } else if (message.equalsIgnoreCase("version")) {
         Serial.printf("Software Version: %s\n", SoftwareVersion.c_str());
+        // Which sequence store this board runs and its caps: the Wizard's pager reads it (Wizard/app.js
+        // fetchBoardVersion). Every reader of ?version matches "Software Version:" and waits for the end line.
+        seqStoreVersionLine();
         Serial.println("End of Version");
     } else if (message.length() == 2 && (message.charAt(0) == 'd' || message.charAt(0) == 'D')) {
         updateCommandDelimiter(message);
@@ -9523,6 +9559,8 @@ void processCommandCharcter(const String &message, int sourceID) {
       processWLEDRuntimeCommand(message);   // ;L,ON|OFF|BRI|PS|COL|FX|PAL|JSON → WLED
     } else if (message.startsWith("v") || message.startsWith("V")) {
       processSetVariable(message);   // ;V,<name>,<value|TOGGLE|INC[,n]|DEC[,n]|true|false>
+    } else if (message.startsWith("r") || message.startsWith("R")) {
+      seqRepeatCommand(message, sourceID);   // ;R<key>,<ms>,<max>[,UNTIL,<cond>] / ,STOP - WCB_SeqRepeat.h
     } else {
         Serial.println("Invalid Serial Command");
     }
@@ -10119,6 +10157,23 @@ void processBroadcastCommand(const String &cmd, int sourceID) {
     }
 }
 
+// A line this board ORIGINATES as a broadcast from a device it owns - today the HCR vocalizer's WAV-list replies
+// (WCB_HCR.cpp). It goes where a broadcast line read from a serial port goes: every local port with broadcast output on
+// (processBroadcastCommand skips the device ports, the HCR's own included), USB if ?BCAST,S0 is on, and the mesh. Two
+// things differ from a line read off the port. Source 0, not the device's port: ?HCR,PORT blocks broadcast FROM that
+// port, which keeps the HCR's other replies off the mesh, and would drop this one too. And the loop-prevention flag
+// is cleared for this one call, as in sendOwnBroadcast: the line is often read inside the handler of a command that
+// came over the mesh (;H,RAW), and it is still this board's own, so it must reach the mesh. Loop task only (rule 3).
+void broadcastOwnLine(const char *line) {
+    if (!line || !*line) return;
+    String cmd(line);
+    if (!cmd.c_str() || cmd.length() == 0) return;   // allocation failed (rule 14)
+    bool saved = lastReceivedViaESPNOW;
+    lastReceivedViaESPNOW = false;
+    processBroadcastCommand(cmd, 0);
+    lastReceivedViaESPNOW = saved;
+}
+
 // processIncomingSerial for each serial port
 // True while a Kyber bridge task is draining this LOCAL Maestro port: forwardMaestroDataToRemoteKyber
 // and forwardMaestroDataToLocalKyber read EVERY local Maestro port, not a fixed one. The parser must
@@ -10260,6 +10315,7 @@ void processSerialCommandHelper(String &data, int sourceID) {
     if (data.length() == 0) return;
     
     if (checkForTimerStopRequest(data)) {
+        seqRepeatOnStop(SeqPath{});   // a typed line is top-level: every repeat ends too (at the next service, off loop())
         stopTimerSequence();
         return;
     }
@@ -11173,7 +11229,7 @@ Serial.printf("Normal struct size: %d\n", sizeof(espnow_struct_message));
   // command — ETM, serial, MGMT, wizard relay) short-circuits silently
   // and the board appears alive but accepts no commands. Drive a hard
   // visible error and reboot rather than continuing as a brick.
-  commandQueue = xQueueCreate(200, sizeof(CommandQueueItem));
+  commandQueue = xQueueCreate(COMMAND_QUEUE_SLOTS, sizeof(CommandQueueItem));
   if (!commandQueue) {
     Serial.println("FATAL: Failed to create command queue!");
     Serial.println("       The board cannot accept any commands without it.");
@@ -11554,6 +11610,7 @@ void loop() {
   // out on the visited channel and was never answered (HIL ota.relay_navicore_brick_guard, run 20261021-212944).
   const bool radioAway = chanSyncRadioAway();
   if (!radioAway) LOOP_STEP(processCommandGroups());
+  if (!radioAway) LOOP_STEP(seqRepeatService());   // ;R passes due: each a fresh top-level run (WCB_SeqRepeat.h)
   if (!radioAway) LOOP_STEP(processETMHeartbeats());
   if (!radioAway) LOOP_STEP(wdpTick());   // WDP: broadcast our advert on schedule + age the neighbor table
   LOOP_STEP(wdpDaTick());             // WDP-DA: age out serial-attached devices that stopped announcing
@@ -11591,9 +11648,12 @@ void loop() {
     SeqPath itemPath = {};                  // this item's lineage sits in front of its text (enqueueCommand)
     if (inItem.cmd) {
       itemPath.depth = inItem.seqDepth;
+      itemPath.fromRepeat = inItem.seqRepeat;
       if (itemPath.depth)
         memcpy(itemPath.key, commandItemBlock(inItem.cmd, inItem.seqDepth), itemPath.depth * sizeof(uint32_t));
-      free(commandItemBlock(inItem.cmd, inItem.seqDepth));   // NOT inItem.cmd - it points past the lineage
+      char *blk = commandItemBlock(inItem.cmd, inItem.seqDepth);
+      __atomic_sub_fetch(&commandQueueBytes, (int32_t)heap_caps_get_allocated_size(blk), __ATOMIC_RELAXED);
+      free(blk);   // NOT inItem.cmd - it points past the lineage
     }
     // A String whose allocation fails comes back EMPTY (and c_str() NULL), not as an error. On an
     // exhausted heap that empty command fell through to processBroadcastCommand and on into
@@ -11621,6 +11681,7 @@ void loop() {
     // (serial/ETM/MGMT/receive) reset it too, so this just closes the drain-boundary leak.
     inSequenceBody   = false;
     seqCurPath.depth = 0;                   // same drain-boundary reason: nothing outside a dispatch has a lineage
+    seqCurPath.fromRepeat = false;
     if (!quietWindowExempt)
       lastCommandProcessedMs = millis();   // deferred-restart quiet-window clock (see below)
   }

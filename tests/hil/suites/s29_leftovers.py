@@ -117,7 +117,12 @@ def etm_char_legacy(bench):
     w = usb_wcb(bench)
     with config_guard(bench, 1):
         m = w.send("?ETMCHAR")
-        rec = w.dev.expect(r"Recommended ETM timeout: (\d+)ms", timeout=180, since=m)
+        # The refusals end the run at once (WCB.ino startETMChar): waiting 180 s for a recommendation after one hid the
+        # reason (run 20261221-084901: W1's largest free block was 2164 bytes, after a stalled WebSocket session).
+        rec = w.dev.expect(r"Recommended ETM timeout: (\d+)ms|\[ETM CHAR\] (Not enough memory to run: .*)|"
+                           r"\[ETM\] Characterization aborted: (.*)", timeout=180, since=m)
+        if rec.group(1) is None:
+            raise AssertionError(f"?ETMCHAR did not run: {rec.group(0).strip()}")
         time.sleep(1)
         lines = w.dev.since(m)
     phases, rows, phase = set(), 0, None
@@ -919,7 +924,9 @@ def _banner_problems(banner, toks, version, live):
                     None)
     if seq_line is None:
         p.append("no '[SEQ] N stored sequence(s) in the sequence store' line")
-    elif seq_line != f"[SEQ] {len(seqs)} stored sequence(s) in the sequence store ({size} of 32768 bytes)":
+    elif seq_line not in (f"[SEQ] {len(seqs)} stored sequence(s) in the sequence store ({size} of 32768 bytes)",
+                          f"[SEQ] {len(seqs)} stored sequence(s) in the sequence store ({size} of 122880 bytes, at most "
+                          f"1000 sequences, on wcbfs)"):   # the small store, or the large one (the 8 MB table)
         p.append(f"{seq_line!r}: the chain holds {len(seqs)} sequence(s) making a {size}-byte file")
     if not any(t.upper().startswith("?MAP,SERIAL,") for t in toks):
         exact.append("  No serial mappings configured")

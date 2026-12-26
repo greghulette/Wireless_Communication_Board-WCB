@@ -7,6 +7,7 @@ from hil.wcb import PULL_MAX, WCB, group_tokens
 from hil.wizard import run_unit_tests, run_wizard_test
 from suites.common import config_guard, link, marker, snapshot, token, usb_wcb
 from suites.s03_wcb import SEQ_ROW, _clear, _factory_reply, _grow, _grow_over
+from suites.s17_seq_inventory import STORES
 
 # For the WCB-WP20/21/40/41 block at the end of this file.
 import re
@@ -101,9 +102,10 @@ def pull(bench):
         run_wizard_test(bench, "wizard.pull", args={"tokens": before[1]})
 
 
-@test("wizard.seq_bytes_match_board", "The sequence pager's '· N of 32,768 bytes' for W1, worked out in the page from the "
-      "sequences it pulled, is the figure W1 reports for its own sequence store (?NVS 'Sequences: n in the sequence store, "
-      "N of 32768 bytes'), with the same number of sequences", needs=["wcb1"])
+@test("wizard.seq_bytes_match_board", "The sequence pager's '· N of 32,768 bytes' (122,880 on the 8 MB table) for W1, "
+      "worked out in the page from the sequences it pulled, is the figure W1 reports for its own sequence store (?NVS "
+      "'Sequences: n in the sequence store, N of 32768 bytes'), with the same number of sequences and the same cap - "
+      "which the page learns from W1's ?VERSION", needs=["wcb1"])
 def seq_bytes_match_board(bench):
     """Wizard/app.js seqStoreBytes (each sequence: its name, its commands and 2 bytes - the store's 'key,value' line)
     against Code/WCB/WCB_SeqStore.cpp seqStoreReport's file size: the page's formula and anything the firmware does to a
@@ -192,8 +194,12 @@ def _pull_full_store(bench, test_id, many):
             seqs = _fill_store(w, many)
             fill_s = round(time.monotonic() - t0)
             count, used, cap = _store_line(w)
-            if cap - used > (len(MANY_VALUE) + 8 if many else 49):
-                raise AssertionError(f"the fill stopped with {cap - used} of {cap} bytes free")
+            # Full is out of bytes or, on the 8 MB table's large store, at its count cap (SEQ_COUNT_MAX_LARGE, 1000):
+            # the shortest values reach the cap with ~110 KB still free (run 20261221-084901: 111776 of 122880).
+            most = STORES.get(cap, (None,))[0]
+            if cap - used > (len(MANY_VALUE) + 8 if many else 49) and count != most:
+                raise AssertionError(f"the fill stopped with {cap - used} of {cap} bytes free and {count} sequences"
+                                     f"{'' if most is None else f' (the cap is {most})'}")
             bench.note(f"{test_id}: W1's store full: {count} sequences, {used} of {cap} bytes ({len(seqs)} throwaway, "
                        f"filled in {fill_s} s)")
             run_wizard_test(bench, test_id, args={"seqs": seqs, "count": count, "bytes": used, "cap": cap},
@@ -211,7 +217,7 @@ def pull_full_store(bench):
 
 
 @test("wizard.pull_many_sequences", "The Wizard pulls W1 over USB with its sequence store full of the shortest sequences - the "
-      "most it holds, thousands - every one in the page, whole, and the pager counting them all; the store emptied and "
+      "most it holds: thousands on the small store, the 1000-sequence cap on the 8 MB table's large one - every one in the page, whole, and the pager counting them all; the store emptied and "
       "W1's own sequences saved back after", needs=["wcb1"])
 def pull_many_sequences(bench):
     _pull_full_store(bench, "wizard.pull_many_sequences", many=True)
@@ -352,6 +358,8 @@ _FAKE_MORE = (
     ("editors_fake_relay_seq_checked", "A sequence saved on W2 through W1 is checked with ?MGMT,SEQGET: a lost session is sent again and checked; lost every time, three tries end in an error and the baseline keeps what W2 has; through a WcbMgmt relay it is sent once and said so"),
     ("editors_fake_live_controls", "The WLED controls send ;L<id>,<verb> directly or through the relay; the HCR status modal renders the firmware's line, polls every 3 s only while open, and says when HCR is not configured"),
     ("flasher_fake_helpers", "The flasher's decisions: the detected chip wins, S2 and an unknown chip with no HW refused, the S3 bootloader by flash size (none when unknown), a changed partition table makes an update full, the branch from /dev/ or a valid override"),
+    ("flasher_fake_8mb_table", "The 8 MB partition table (the large sequence store) only on a chip measured at 8 MB or more, with a bootloader declaring it (classic _boot_8MB, S3 size-matched); 4 MB keeps min_spiffs; an Update FW moves a min_spiffs board once; an unknown size keeps whichever table the board has"),
+    ("flasher_fake_8mb_mismatch", "A board on the 8 MB table whose bootloader declares 4 MB (it reset-loops) gets the matching bootloader with its app, settings kept - classic even at an unknown size, S3 size-matched, an S3 of unknown size refused; a listed 8 MB file that fails to download drops the run to app-only, never min_spiffs over the 8 MB table"),
 )
 for _key, _title in _FAKE_MORE:
     def _fake_more(bench, _id=f"wizard.{_key}"):
@@ -539,8 +547,11 @@ _SEQ_PAGER = (
     ("seq_pager_many_pages", "Past 7 pages the bar shows the first, the last and the current page with its neighbours, gaps as an ellipsis"),
     ("seq_pager_filter", "The filter matches a name or the commands, not case-sensitive, pages what matches, says when nothing does, and a push still carries every sequence"),
     ("seq_pager_add_remove", "+ Add clears the filter and turns to the last page with the new row focused; removing the only rows of the last page goes back a page"),
-    ("seq_pager_bytes", "Beside the count, the bytes the sequences take of the 32,768 the store holds (WIFI firmware only), "
-     "following an edit before the push, amber from 90 % and red past the cap"),
+    ("seq_pager_bytes", "Beside the count, the bytes the sequences take of the 32,768 the store holds (WIFI firmware only; "
+     "122,880 on a board that says so in ?VERSION), following an edit before the push, amber from 90 % and red past the cap"),
+    ("seq_pager_bytes_large", "The cap is the store the board says it runs (?VERSION, its boot line, ?NVS): 122,880 bytes and "
+     "1,000 sequences on the large store; unsaid on firmware that may have either, amber past 32,768 and red only past "
+     "122,880; the relay paces a ?SEQ,SAVE at 1 s for the large or an unknown store, 250 ms for the small"),
 )
 for _key, _title in _SEQ_PAGER:
     def _seq_pager(bench, _id=f"wizard.{_key}"):

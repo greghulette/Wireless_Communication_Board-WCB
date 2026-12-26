@@ -197,14 +197,14 @@ void HCRVocalizer::receive(void)
     switch (connectionType)
     {
         case 0x01:
-            for (int n = 0; n < HCR_BUFFER_SIZE && _serial->available(); n++)
+            for (int n = 0; n < HCR_RX_DRAIN && _serial->available(); n++)
             {
                 char ch = _serial->read();
                 receiveData(ch);
             }
             break;
         case 0x02:
-            for (int n = 0; n < HCR_BUFFER_SIZE && _softserial->available(); n++)
+            for (int n = 0; n < HCR_RX_DRAIN && _softserial->available(); n++)
             {
                 char ch = _softserial->read();
                 receiveData(ch);

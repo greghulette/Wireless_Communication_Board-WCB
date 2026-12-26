@@ -23,6 +23,11 @@
 #   Code/bin/WCB_<version>_<branch>_ESP32S3.bin  (v3.1, v3.2)
 #   Wizard/bin/WCB_ESP32.bin                     (stable name for wizard auto-flash)
 #   Wizard/bin/WCB_ESP32S3.bin                   (stable name for wizard auto-flash)
+#   ..._part.bin / _boot.bin per target          (min_spiffs, 4 MB: what every build compiles)
+#   ..._part_8MB.bin per target, ESP32_boot_8MB  (8 MB flash set: partitions_8MB.csv, see below)
+#
+# Also requires python3 (header checks, make_8mb_artifacts.py) and the core's
+# gen_esp32part.py, found through `arduino-cli config get directories.data`.
 #
 # IMPORTANT — failure semantics:
 #   This script compiles BOTH targets into a temp dir FIRST and only then,
@@ -87,9 +92,10 @@ S3_OK=1
 # Build 1 - ESP32 (v1.0, v2.1, v2.3, v2.4)
 # ----------------------------------------
 # PartitionScheme=min_spiffs: 2x ~1.9MB OTA app slots + 128KB spiffs.
-# The WCB uses no filesystem, so the default scheme's ~1.4MB SPIFFS was
-# dead space capping the app at 1.25MB. min_spiffs keeps OTA (2 slots)
-# and raises the app ceiling to ~1.9MB. NVS (0x9000/0x5000) and otadata
+# The default scheme's ~1.4MB SPIFFS was dead space capping the app at
+# 1.25MB. min_spiffs keeps OTA (2 slots) and raises the app ceiling to
+# ~1.9MB; its 128KB spiffs holds the sequence store on a board without the
+# 8 MB table (partitions_8MB.csv, below). NVS (0x9000/0x5000) and otadata
 # (0xe000) offsets are IDENTICAL to the old default scheme, so saved
 # config survives the transition as long as NVS is not erased.
 #
@@ -196,6 +202,36 @@ PYEOF
 check_boot "$CUSTOM_S3_BOOT_16MB" 4 "16MB"
 check_boot "$CUSTOM_S3_BOOT_8MB"  3 "8MB"
 
+# ── The 8 MB flash set: a second partition table, and a classic bootloader for it ──
+# Both targets compile with min_spiffs (above), and _part.bin / _boot.bin stay exactly
+# that build's: an older Wizard, Intellex and the Arduino IDE keep writing the 4 MB
+# layout every board can boot. partitions_8MB.csv keeps min_spiffs's six rows and adds
+# "wcbfs", a 4 MB LittleFS above 0x400000 that the sequence store moves into
+# (docs/SEQUENCE_INVENTORY.md 3d). Only the Wizard's flasher writes the _8MB files, and
+# only on a chip it has measured at 8 MB or more (Wizard/flasher.js): a 4 MB chip given
+# a bootloader declaring 8 MB does not boot.
+#   _part_8MB.bin       gen_esp32part on partitions_8MB.csv; refused unless its rows 0-5
+#                       equal BOTH compiled tables byte for byte
+#   _ESP32_boot_8MB.bin the classic build's bootloader, header declaring 8 MB (the app
+#                       reads only the flash its bootloader declares). The S3's custom
+#                       8/16 MB bootloaders above already declare enough.
+ARDUINO_DATA="$(arduino-cli config get directories.data 2>/dev/null)"
+GEN_PART="$ARDUINO_DATA/packages/esp32/hardware/esp32/3.3.4/tools/gen_esp32part.py"
+if [ -z "$ARDUINO_DATA" ] || [ ! -f "$GEN_PART" ]; then
+    echo "✗ ERROR: gen_esp32part.py not found (looked for $GEN_PART) - cannot make the 8 MB partition table."
+    rm -rf "$TMP_ESP32" "$TMP_S3"
+    exit 1
+fi
+if ! "$PY_BIN" "$SCRIPT_DIR/make_8mb_artifacts.py" \
+        --gen "$GEN_PART" --csv "$SCRIPT_DIR/partitions_8MB.csv" \
+        --compiled-table "$TMP_ESP32/WCB.ino.partitions.bin" --compiled-table "$TMP_S3/WCB.ino.partitions.bin" \
+        --esp32-boot "$TMP_ESP32/WCB.ino.bootloader.bin" \
+        --out-table "$TMP_ESP32/WCB_part_8MB.bin" --out-esp32-boot "$TMP_ESP32/WCB_ESP32_boot_8MB.bin"; then
+    echo "✗ ERROR: the 8 MB partition table or bootloader failed its checks - nothing published."
+    rm -rf "$TMP_ESP32" "$TMP_S3"
+    exit 1
+fi
+
 # Only remove the version-named files THIS script owns (WCB_*_ESP32*.bin) —
 # a bare *.bin wipe would also delete the custom bootloader above.
 rm -f "$OUTPUT_DIR"/WCB_*_ESP32*.bin
@@ -232,6 +268,15 @@ cp_or_die "$CUSTOM_S3_BOOT_8MB"  "$WIZARD_BIN/WCB_ESP32S3_boot_8MB.bin"
 cp_or_die "$CUSTOM_S3_BOOT_16MB" "$OUTPUT_DIR/WCB_${VERSION}_${BRANCH}_ESP32S3_boot.bin"
 cp_or_die "$CUSTOM_S3_BOOT_16MB" "$WIZARD_BIN/WCB_ESP32S3_boot.bin"
 echo "✓ S3 _boot artifacts = CUSTOM short-WDT bootloaders (8MB + 16MB variants)"
+
+# The 8 MB flash set (made and checked above). One table serves both targets.
+cp_or_die "$TMP_ESP32/WCB_part_8MB.bin"       "$OUTPUT_DIR/WCB_${VERSION}_${BRANCH}_ESP32_part_8MB.bin"
+cp_or_die "$TMP_ESP32/WCB_part_8MB.bin"       "$OUTPUT_DIR/WCB_${VERSION}_${BRANCH}_ESP32S3_part_8MB.bin"
+cp_or_die "$TMP_ESP32/WCB_ESP32_boot_8MB.bin" "$OUTPUT_DIR/WCB_${VERSION}_${BRANCH}_ESP32_boot_8MB.bin"
+cp_or_die "$TMP_ESP32/WCB_part_8MB.bin"       "$WIZARD_BIN/WCB_ESP32_part_8MB.bin"
+cp_or_die "$TMP_ESP32/WCB_part_8MB.bin"       "$WIZARD_BIN/WCB_ESP32S3_part_8MB.bin"
+cp_or_die "$TMP_ESP32/WCB_ESP32_boot_8MB.bin" "$WIZARD_BIN/WCB_ESP32_boot_8MB.bin"
+echo "✓ 8 MB flash set: _part_8MB (both targets) + classic _boot_8MB"
 
 rm -rf "$TMP_ESP32" "$TMP_S3"
 

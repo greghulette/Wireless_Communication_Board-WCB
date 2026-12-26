@@ -18,7 +18,8 @@ from hil.probe import HW_ONLY_HEADERS, PROBE_LEVELRX_VERSION, SW_CHANNELS
 from hil.runner import Skip, test
 from hil.wcb import WCB
 from suites.common import (Console, Watch, config_guard, link, marker, nonce, padded, prime, quiet_lines,
-                           require_tokens, send_chunked, token, usb_wcb, usb_wcb_number)
+                           require_tokens, send_chunked, snapshot, token, usb_wcb, usb_wcb_number)
+from suites.s18_etm_config_wdp import HOLD_BAUD, _hold_line
 
 
 def _has(lines, text):
@@ -89,6 +90,70 @@ def usb_long_chain_backpressure(bench):
     full = sum(1 for x in lines if x.startswith("Command queue is full"))
     assert not full, f"{full} token(s) dropped with 'Command queue is full'"
     assert got == [f"{m}{k:03d}" for k in range(250)], f"{len(got)} of 250 ran, in order: {got[:3]} ... {got[-3:]}"
+
+
+def _stats_low_waits(w):
+    """W1's ?STATS: (min free since boot, times serial input waited for the command queue's byte budget)."""
+    out = w.run("?STATS", timeout=8)
+    low = next((int(m.group(1)) for x in out for m in [re.search(r"min free since boot (\d+)", x)] if m), None)
+    waits = next((int(m.group(1)) for x in out for m in [re.search(r"serial input waited (\d+) time", x)] if m), 0)
+    return low, waits
+
+
+# Bytes a held 40-line burst may take off W1's low. With the budget: 4,216 (run 20261223-203256) - the 2 KB budget, the
+# 363-character hold line as the reader's String, its queue copy and the loop's copy (~1.5 KB), the line waiting in the
+# reader. Without it the 40 queued copies alone are ~5.6 KB (~140 B each), ~7.8 KB with the rest.
+QUEUE_BURST_SLACK = 5000
+
+
+@test("input.usb_burst_held_to_queue_bytes", "With W1's loop held ~6 s by a slow ;S3 line, 40 USB lines of ~120 characters all run, in order, once it ends, none discarded: the serial reader waited for the command queue's 2 KB byte budget (?STATS 'Command queue: serial input waited N time(s)' rises) instead of queuing them all, and W1's min free heap since boot (restarted first) fell no more than 5 KB in the burst (~7.8 KB with the lines queued whole)", needs=["wcb1"], links=["W1S3"])
+def usb_burst_held_to_queue_bytes(bench):
+    """Heap probe 2026-12-23 (run 20261223-194650): with W1's loop held, 40 typed lines of ~120 characters each sat in
+    the command queue as their own heap copies (200 slots, any length) - ~5.5 KB, and W1's lowest point of the run, 2,288
+    bytes free with a WebSocket client on its access point. enqueueCommand now holds serial input to
+    COMMAND_QUEUE_SERIAL_BYTES (WCB_Storage.h, 2 KB) of queued heap: past it the serial reader waits for the loop, as it
+    already did for a slot, and the bytes wait in the UART's ring (8 KB on USB), allocated anyway. The loop is held as
+    ws.drop_reports holds it (S3 at s18's HOLD_BAUD); W1 is restarted first so 'min since boot' is this burst's."""
+    w = usb_wcb(bench)
+    base_s3 = token(snapshot(bench, 1), "?BAUD,S3,") or "?BAUD,S3,9600"
+    bm = w.reboot()
+    w.dev.expect(r"^\[WS\] command endpoint ready|^\[WIFI\] |^Booting up", timeout=15, since=bm)
+    time.sleep(3.0)
+    tag = marker("U")
+    try:
+        if not any(f"Baud rate for Serial3 updated to {HOLD_BAUD}" in x for x in w.run(f"?BAUD,S3,{HOLD_BAUD}")):
+            raise AssertionError(f"setup: ?BAUD,S3,{HOLD_BAUD} did not confirm")
+        low0, waits0 = _stats_low_waits(w)
+        m = w.dev.mark()
+        w.dev.send(_hold_line(6.0))                          # holds W1's loop ~6 s, printing nothing
+        time.sleep(0.5)
+        for k in range(40):
+            w.dev.send(f";S0{tag}{k:02d}{'z' * 100}")
+        try:
+            w.dev.expect(rf"^{tag}39z", timeout=40, since=m)
+        except AssertionError:
+            pass                                             # counted below
+        time.sleep(0.5)
+        out = [x.rstrip() for x in w.dev.since(m)]
+        low1, waits1 = _stats_low_waits(w)
+    finally:
+        w.run(base_s3, timeout=20)                           # after the hold
+    got = [x[len(tag):len(tag) + 2] for x in out if x.startswith(tag)]
+    full = sum(1 for x in out if x.startswith("Command queue is full"))
+    bench.note(f"input.usb_burst_held_to_queue_bytes: {len(got)} of 40 lines ran, {full} discarded; min free since "
+               f"boot {low0} -> {low1}; serial waits {waits0} -> {waits1}")
+    problems = []
+    if got != [f"{k:02d}" for k in range(40)]:
+        problems.append(f"{len(got)} of the 40 lines ran, in order: {got[:3]} ... {got[-3:]}")
+    if full:
+        problems.append(f"{full} line(s) discarded with 'Command queue is full'")
+    if waits1 <= waits0:
+        problems.append(f"?STATS counts no wait of serial input for the command queue's byte budget ({waits0} -> "
+                        f"{waits1}): the 40 lines were queued whole")
+    if low0 is not None and low1 is not None and low0 - low1 > QUEUE_BURST_SLACK:
+        problems.append(f"W1's min free heap since boot fell {low0 - low1} bytes in the burst ({low0} -> {low1}), more "
+                        f"than {QUEUE_BURST_SLACK}: the queued lines held more than the budget")
+    assert not problems, "; ".join(problems)
 
 
 @test("input.terminators", "CR, LF, CRLF and LFCR each end exactly one line", needs=["wcb1"])

@@ -67,7 +67,7 @@
     {
       "wcb": 3,
       "port": "S2",
-      "why": "A real Kyber's Maestro port (115200, ?KYBER,LOCAL,S2): the probe only listens to what W3 sends back to it."
+      "why": "A real Kyber's Maestro port (115200, ?KYBER,LOCAL,S2), one wire, Kyber TX to W3 S2 RX: the probe only listens to W3 S2's TX, which no wire takes to the Kyber."
     },
     {
       "wcb": 3,
@@ -152,6 +152,10 @@
     "etm_stress",
     "chsync"
   ],
+  "camera": {
+    "w3_led": [0.3477, 0.2389, 0.3945, 0.3222],
+    "note": "Fallback only: led.pin_moves_camera finds W3's LED itself each run by blinking it with ?IDENTIFY (hil/benchcam.py find_blinking_led), because the camera mount drifts. This is where that found it on 2026-12-24 after the camera was re-aimed: (475, 202) of the LifeCam's raw 1280x720 frame."
+  },
   "navicore_repo": "C:/Users/ghulette/.claude-worktrees/NaviCore/hil-week",
   "fixtures": {
     "sbus": {
@@ -226,8 +230,8 @@
       "label": "Kyber Maestro port to WCB3 S2",
       "tag": "115200 8N1",
       "signal": "Pololu Maestro protocol, 115200 8N1 (Kyber Expert > Maestro must be 115200). The Kyber's TX is 5 V; WCB3's pins are 3.3 V (run direct on this bench; a BSS138 shifter or 1k/2k divider is the conservative option).",
-      "how": "Kyber Maestro TX to WCB3 S2 RX (GPIO7), Kyber Maestro RX to WCB3 S2 TX (GPIO6), GND to GND. On WCB3: ?KYBER,LOCAL (broadcast mode, which takes S2 and sets it to 115200 with its broadcasts off), then ?reboot - the command does not reboot. Set 2026-10-05. Probe 4 header S2 may tap WCB3 S2's TX line (listen only).",
-      "check": "On WCB3's console: ?KYBER,LIST shows Kyber local on S2; ?DEBUG,KYBER,ON dumps every bridged frame - press a Kyber Maestro button (CH7 176 = Maestro 1-1) and a frame must print. None: TX/RX swapped (swap them), GND, the Kyber's Maestro baud, WCB3 not rebooted after ?KYBER,LOCAL. Frames print but no servo moves: W1/W2 must be in Maestro-remote mode (?MAESTRO,REMOTE) and Maestro 2 wired (its own connection).",
+      "how": "ONE wire: Kyber Maestro TX to WCB3 S2 RX (GPIO7, pad 4). No return line - WCB3 S2's TX (GPIO6) goes only to probe 4's listen-only tap, so the Kyber's script-status queries go unanswered and fail open - and no ground of its own: the Kyber's one ground to WCB3 is the MarcDuino link's GND (Greg, 2026-12-20). On WCB3: ?KYBER,LOCAL (broadcast mode, which takes S2 and sets it to 115200 with its broadcasts off), then ?reboot - the command does not reboot. Set 2026-10-05. Probe 4 header S2 taps WCB3 S2's TX line (listen only).",
+      "check": "On WCB3's console: ?KYBER,LIST shows Kyber local on S2; ?DEBUG,KYBER,ON dumps every bridged frame - press a Kyber Maestro button (CH7 176 = Maestro 1-1) and a frame must print. None: the wire on WCB3 S2's TX pad (3) instead of RX (4), the MarcDuino link's GND (the Kyber's only ground to WCB3), the Kyber's Maestro baud, WCB3 not rebooted after ?KYBER,LOCAL. Frames print but no servo moves: W1/W2 must be in Maestro-remote mode (?MAESTRO,REMOTE) and Maestro 2 wired (its own connection).",
       "proof": [
         "kyber.device_pad_maestro"
       ]
@@ -239,7 +243,7 @@
       "label": "Kyber MarcDuino out to WCB3 S5",
       "tag": "9600, Kyber TX only",
       "signal": "MarcDuino-style text lines ending in CR, 9600 8N1, Kyber to WCB only. 5 V from the Kyber (see the Maestro port).",
-      "how": "Kyber MarcDuino/serial TX to WCB3 S5 RX (GPIO10), GND to GND. WCB3's TX on S5 (GPIO9) stays unconnected. WCB3 S5 at ?BAUD,S5,9600 with broadcasts in on (the default).",
+      "how": "Kyber MarcDuino/serial TX to WCB3 S5 RX (GPIO10), GND to GND - the Kyber's only ground to WCB3, which its Maestro wire shares. WCB3's TX on S5 (GPIO9) stays unconnected. WCB3 S5 at ?BAUD,S5,9600 with broadcasts in on (the default).",
       "check": "Press Kyber button 7 (CH7 584, 'Periscope Up'): WCB3 runs ;w2;s4:PP100 and W2 S4 outputs :PP100 (probe 2 header S4 sees it). Nothing on WCB3's console: the wire to S5 RX (GPIO10, not 9), GND, ?BAUD,S5 not 9600, the Kyber's serial command output off (_serialSupport must be 1) or its baud not 9600.",
       "proof": [
         "kyber.device_pad_serial"

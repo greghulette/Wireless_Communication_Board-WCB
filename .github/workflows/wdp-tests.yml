@@ -10,6 +10,8 @@ name: WDP wire tests
 #                       Code/WCB/WCB_SeqNamesWire.h itself, the file WCB_Client ships too
 #   result_parts_test   ?MGMT,STATS / ETM,CHAR / SEQGET results in parts (split, header, join, the
 #                       requester's clock): it includes Code/WCB/WCB_ResultWire.h, shipped by WCB_Client too
+#   hcr_forward_test    which HCR replies go on to the mesh (the <QL,...> WAV list) and as what bytes, and
+#                       the WCB's own WAV-list request: it includes Code/WCB/WCB_HcrForward.h itself
 # One job each, so one failing never hides another's result. All run on any test's
 # paths: the workflow name is kept so existing links and badges still resolve.
 
@@ -25,6 +27,8 @@ on:
       - 'Code/WCB/WCB_SeqNamesWire.h'
       - 'tests/result_parts_test.cpp'
       - 'Code/WCB/WCB_ResultWire.h'
+      - 'tests/hcr_forward_test.cpp'
+      - 'Code/WCB/WCB_HcrForward.h'
       - '.github/workflows/wdp-tests.yml'
   pull_request:
     paths:
@@ -37,6 +41,8 @@ on:
       - 'Code/WCB/WCB_SeqNamesWire.h'
       - 'tests/result_parts_test.cpp'
       - 'Code/WCB/WCB_ResultWire.h'
+      - 'tests/hcr_forward_test.cpp'
+      - 'Code/WCB/WCB_HcrForward.h'
       - '.github/workflows/wdp-tests.yml'
   workflow_dispatch:
 
@@ -76,3 +82,12 @@ jobs:
         run: g++ -std=c++11 -Wall -Wextra -O2 tests/result_parts_test.cpp -o result_parts_test
       - name: Run
         run: ./result_parts_test
+
+  hcr-forward-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: g++ -std=c++11 -Wall -Wextra -O2 tests/hcr_forward_test.cpp -o hcr_forward_test
+      - name: Run
+        run: ./hcr_forward_test

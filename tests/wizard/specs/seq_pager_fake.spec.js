@@ -163,3 +163,56 @@ test('wizard.seq_pager_bytes the pager shows the bytes the sequences take of the
   expect(b.title).toContain('a push is refused for the ones that do not fit ("no room")');
   expect(b.title).toContain('Shorten or remove 787 bytes');
 });
+
+// The large store (Code/WCB/WCB_SeqStore.h: 122,880 bytes and 1,000 sequences on wcbfs, a board the Wizard flashed with
+// the 8 MB table). Only the board knows which store it runs: firmware from SEQ_STORE_LARGE_SINCE says so in ?VERSION
+// (also its boot line and ?NVS), which the line sniffer hands to _parseSeqStoreLine. Unsaid - a board behind a relay - the
+// pager shows the small store's figure but calls it full only past the large one's, and the relay paces for the large.
+const LARGE_FW = '7.2.1_061200RDEC2026';   // a build that may run either store
+test('wizard.seq_pager_bytes_large the pager measures against the store the board says it runs (?VERSION, the boot line, ?NVS): 122,880 bytes and a 1,000-sequence cap on the large store; a board that has not said, on firmware that may have either, is amber past 32,768 and red only past 122,880; and the relay push paces a ?SEQ,SAVE four times as long for the large store or an unknown one', async ({ page }) => {
+  await setup(page);
+  const parsed = await page.evaluate(() => [
+    'Sequence store: 122880 bytes, 1000 sequences (partition wcbfs)',
+    'Sequence store: 32768 bytes (partition spiffs)',
+    'Sequence store: the settings store this boot',
+    '[SEQ] 3 stored sequence(s) in the sequence store (83 of 122880 bytes, at most 1000 sequences, on wcbfs)',
+    '[SEQ] 3 stored sequence(s) in the sequence store (83 of 32768 bytes)',
+    'Sequences: 3 in the sequence store, 83 of 122880 bytes, at most 1000 sequences (partition wcbfs: 12288 of 4194304 bytes used)',
+    'Sequences: kept in the settings store this boot (?DEBUG,SEQNVS asked for it)',
+    'Software Version: 7.2.1_061200RDEC2026',
+  ].map(_parseSeqStoreLine));
+  expect(parsed).toEqual([{ bytes: 122880, count: 1000 }, { bytes: 32768, count: 0 }, { bytes: 0, count: 0 },
+                          { bytes: 122880, count: 1000 }, { bytes: 32768, count: 0 }, { bytes: 122880, count: 1000 },
+                          { bytes: 0, count: 0 }, null]);
+
+  // 33,555 bytes: past the small store, inside the large one.
+  const big = Array.from({ length: 8 }, (_, i) => `SEQ,SAVE,b${i},${'x'.repeat(3690)}`).concat([`SEQ,SAVE,zz,${'y'.repeat(3999)}`]);
+  await pullFake(page, 1, board(big));
+  await setFw(page, LARGE_FW);
+  const said = (line) => page.evaluate((line) => { boardSeqStore[1] = _parseSeqStoreLine(line); updateSeqBytes(1); }, line);
+  let b = await bytes(page);
+  expect([b.text, b.cls]).toEqual(['· 33,555 of 32,768 bytes', 'seq-bytes-near']);
+  expect(b.title).toContain('or 122,880 (at most 1,000) on a board flashed with the 8 MB partition table');
+  expect(await page.evaluate(() => _relaySeqSaveMs(1))).toBe(1000);
+  // The board says: the large store.
+  await said('Sequence store: 122880 bytes, 1000 sequences (partition wcbfs)');
+  b = await bytes(page);
+  expect([b.text, b.cls]).toEqual(['· 33,555 of 122,880 bytes', '']);
+  expect(b.title).toContain('at most 1,000 sequences');
+  expect(await page.evaluate(() => _relaySeqSaveMs(1))).toBe(1000);
+  // The small store, said: red, as before, and the relay back to 250 ms a save.
+  await said('Sequence store: 32768 bytes (partition spiffs)');
+  expect((await bytes(page)).cls).toBe('seq-bytes-over');
+  expect(await page.evaluate(() => _relaySeqSaveMs(1))).toBe(250);
+  // The count cap: 9 sequences against a cap of 5 (a stand-in for 1,000) is red, and says it.
+  await page.evaluate(() => { boardSeqStore[1] = { bytes: 122880, count: 5 }; updateSeqBytes(1); });
+  b = await bytes(page);
+  expect([b.text, b.cls]).toEqual(['· 33,555 of 122,880 bytes, 9 of 5', 'seq-bytes-over']);
+  expect(b.title).toContain('These are 9 sequences and the board holds 5');
+  // Firmware from before the large store, unsaid: the small store, sure of it; the relay at 250 ms.
+  await page.evaluate(() => { delete boardSeqStore[1]; });
+  await setFw(page, NEW_FW);
+  expect((await bytes(page)).cls).toBe('seq-bytes-over');
+  expect(await page.evaluate(() => _relaySeqSaveMs(1))).toBe(250);
+  expect(page.wizErrors).toEqual([]);
+});

@@ -5,7 +5,9 @@ DroidNet snapshot (`../droidnet/`) lacks or narrows.
   0-127), plus DroidNet's own trigger for a Maestro sequence it holds by name, `@A<name>`, read on a WCB's Serial 0
   (USB). It replaces the snapshot's narrower `maestro` board, and NaviCore's inline `nc-maestro-wcb`, wherever it loads.
 - `wcb-dfplayer`: the `;D` verbs (WcbCmd `WcbDfPlayer.cpp`).
-- `wcb-actions`: serial text, variables (`;V,` / `;VP,`), PWM pulses (`;P`).
+- `wcb-actions`: serial text, variables (`;V,` / `;VP,`), PWM pulses (`;P`), and repeats of a stored sequence (`;R`,
+  WCB `WCB_SeqRepeat.cpp`: every 100-1800000 ms, at most 1-10000 times, until an IF-style condition, and the two STOP
+  forms; WCB firmware from the `storage-8mb` branch on).
 
 It is written in DroidNet's schema, so it can go upstream as it is. A few command fields are hints for the tools that
 DroidNet's schema does not have; a consumer that does not know them ignores them: `defaultPort` (the serial port a new

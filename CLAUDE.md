@@ -11,7 +11,7 @@ changing before editing.**
 |---|---|
 | WDP — discovery, device announce, election | [docs/WDP_DESIGN.md](docs/WDP_DESIGN.md), [docs/WDP_DEVICE_ANNOUNCE.md](docs/WDP_DEVICE_ANNOUNCE.md) |
 | Stored variables | [docs/VARIABLES_DESIGN.md](docs/VARIABLES_DESIGN.md) |
-| Stored sequences — where they are stored (`WCB_SeqStore`), nested recall and the cycle guard, `?SEQ,NAMES`, `?MGMT,SEQ` and its pages (`WCB_SeqNamesWire.h`, packet types 28/29, shared byte-identical with `WCB_Client`) | [docs/SEQUENCE_INVENTORY.md](docs/SEQUENCE_INVENTORY.md) |
+| Stored sequences — where they are stored (`WCB_SeqStore`), nested recall and the cycle guard, repeats (`;R`, `WCB_SeqRepeat`), `?SEQ,NAMES`, `?MGMT,SEQ` and its pages (`WCB_SeqNamesWire.h`, packet types 28/29, shared byte-identical with `WCB_Client`) | [docs/SEQUENCE_INVENTORY.md](docs/SEQUENCE_INVENTORY.md) |
 | The Wizard's sequence builder — timeline ↔ `;T` chain, its warnings, routing, the vendored command library (`Wizard/cmdlib/`) | [docs/SEQUENCE_BUILDER.md](docs/SEQUENCE_BUILDER.md) |
 | OTA | [docs/WCB_OTA_TECHNICAL.md](docs/WCB_OTA_TECHNICAL.md) |
 | WiFi — `?WIFI`, hosting/joining an AP (branch `WIFI`) | [docs/WIFI_DESIGN.md](docs/WIFI_DESIGN.md) |
@@ -229,8 +229,11 @@ changing before editing.**
       query is still lost on the device side.
 
 14. **The heap is small, and a failed `String` allocation is silent.** With WiFi in AP mode a
-    classic-ESP32 WCB has about 19 KB of byte-addressable heap, largest block 16-17 KB (`?STATS`
-    prints it; `ESP.getMaxAllocHeap()` measures the wrong heap, #58). An Arduino `String` whose
+    classic-ESP32 WCB has about 28 KB of byte-addressable heap idle, largest block ~27 KB (`?STATS`
+    prints it; `ESP.getMaxAllocHeap()` measures the wrong heap, #58), and a PC on the access point
+    takes it down by up to 15 KB in WiFi-driver spikes (docs/WIFI_DESIGN.md §9). Before 2026-12-24
+    it was ~19 KB: the WebSocket queue preallocated 9.7 KB - size a buffer that is usually empty
+    to what it holds. An Arduino `String` whose
     allocation fails comes back empty, and a failed append leaves it unchanged, so building or
     copying anything config-sized loses output with no error: `?backup` printed its restore
     chains as a bare `^?CHK<crc>` from about 2.5 KB (#90), and a long `?SEQ,SAVE` read as empty
@@ -275,21 +278,40 @@ changing before editing.**
     `espNowRegisterPeersAgain`. `?DEBUG,FAULT,TXWEDGE[,1-3]` simulates it (HIL `etm.tx_wedge_*`).
 
 17. **Stored sequences are not in NVS.** They are the lines of one file, `/seqs` (`<key>,<value>` in save order), in a
-    LittleFS on the min_spiffs table's 128 KB `spiffs` partition, behind `WCB_SeqStore.{h,cpp}`. Go through its calls
+    LittleFS behind `WCB_SeqStore.{h,cpp}`. Go through its calls
     (`seqStoreGet/Put/Remove/Clear/ForEach/KeyList/Hash`); `preferences` on `stored_cmds` for a sequence reads the old
     layout, which only the NVS fallback uses. See docs/SEQUENCE_INVENTORY.md §3d.
+    - **Two partitions, picked at boot.** The small store is min_spiffs's 128 KB `spiffs`, on every board. The large
+      one is `wcbfs`, 4 MB at 0x400000, on a board the Wizard flashed with the 8 MB table (`Code/bin/partitions_8MB.csv`,
+      rows 0-5 byte-identical to min_spiffs - `make_8mb_artifacts.py` refuses to publish otherwise). Every build still
+      compiles with min_spiffs and `_part.bin` stays min_spiffs; the 8 MB set is separate `_part_8MB` / `_ESP32_boot_8MB`
+      artifacts that only the Wizard's flasher writes, after it measures the chip at 8 MB or more. **That table always
+      goes with a bootloader declaring 8 MB or more**: the bootloader refuses the whole table at the first row past the
+      flash its own header declares, so with a 4 MB one the board reset-loops before the app runs (nothing to fall back
+      from; the Wizard's Step 3b-2 writes the matching bootloader on a board found like that), and a 4 MB chip given an
+      8 MB bootloader does not boot. The first boot on `wcbfs` moves the small store in; a small-store file found later
+      is newer and wins every key both hold (`moveSmallStoreIn`).
     - **Mounted for each call and unmounted as it returns**, 1.7 KB of heap, refused below 6 KB free (rule 14): a
       store call can fail for want of heap, so every caller handles `SEQ_E_*`. Don't keep it mounted between calls:
       held for 3 s, it cost a 250-token restore four tokens to out-of-memory. Loop task only, never the ESP-NOW
       receive callback (rule 11): a replace rewrites the whole file.
-    - **`SEQ_FILE_MAX` (32 KB) and the config pull's `CFGP_MAX_PARTS` (64) are sized together**: a full store's config
-      must still pull. Its sequences ride the pull as `^?SEQ,SAVE,` tokens, each its line + 10, so the most short ones
-      (6,572) make 98,488 characters; with 100 variables (3,700) and every other setting (under 40,000) a config stays
-      under 142,000, inside 64 parts of 2880 (184,320; `WCB_ConfigParts.h`). The 16 parts (46,080) it had did not cover
-      that. Raise one and you must re-derive the other (docs/MGMT_RELAY.md §10).
+    - **The store's caps and the config pull's `CFGP_MAX_PARTS` (64) are sized together**: a full store's config must
+      still pull, inside 64 parts of 2880 (184,320; `WCB_ConfigParts.h`). Its sequences ride the pull as `^?SEQ,SAVE,`
+      tokens, each its line + 10, beside 100 variables (3,700) and every other setting (under 40,000). The small store's
+      `SEQ_FILE_MAX` (32 KB) at its most short sequences (6,572) makes 98,488 characters. The large store is capped on
+      bytes AND count (`SEQ_FILE_MAX_LARGE` 120 KB, `SEQ_COUNT_MAX_LARGE` 1000), 132,880, because a byte cap alone
+      cannot bound the pull: the shortest lines cost three times their bytes in it. The 4 MB partition is not the
+      limit; the pull is. Raise one and you must re-derive the other (docs/MGMT_RELAY.md §10). A replace rewrites
+      the whole file, so on a full large store it takes about four times as long; the Wizard's relay push paces for that.
     - **NVS still decides when sequences are erased.** The Wizard's factory reset blanks only the NVS partition; a boot
-      that finds the file without `stored_cmds/seq_mig_done` clears it. Keep that marker in NVS and keep it written
-      at every boot that lacks it (`migrateOldStoredCommands`), or a factory reset stops clearing sequences.
+      that finds the file without `stored_cmds/seq_mig_done` clears it - both stores' files on a large-store board,
+      or the small one's would move back in. Keep that marker in NVS and keep it written at every boot that lacks it
+      (`migrateOldStoredCommands`), or a factory reset stops clearing sequences. A clear made where `wcbfs` cannot be
+      seen (the min_spiffs table, or 7.1.2 after an OTA) re-stamps that marker, so the large store keeps a stamp of its
+      own, `stored_cmds/seq_big_gen` beside `/seqstamp` on `wcbfs` (`checkLargeStoreStamp`): every clear of that
+      namespace takes the NVS copy, and a boot on `wcbfs` whose file stamp NVS lacks clears the large file. A stamp
+      write NVS refuses removes the file's, so a missing NVS copy is never misread as a clear; the board's own
+      `?SEQ,CLEAR,ALL` writes it back. A single delete made without `wcbfs` still does not reach it.
     - **A boot that crashed mid-mount runs on the NVS fallback** (an RTC word; the core builds LittleFS with asserts
       on, so a damaged file system can `abort()` in the mount and would boot-loop). So does one after `?DEBUG,SEQNVS`,
       which the full-NVS HIL tests use to fill NVS with sequences. Every boot that mounts moves what NVS lists into
@@ -300,7 +322,7 @@ changing before editing.**
     scan, take the radio to other channels for ~1.5 s, reported by `chanSyncRadioAway()`. While that is true the
     receive path drops everything but channel-sync frames (a heartbeat heard there would mark a missing board online and
     cancel the search), and `loop()` holds the heartbeat, the WDP advert, ETM retries AND every command source - the
-    timed groups, the command queue, WebSocket lines, config-pull replies - so a command typed mid-search runs ~1.5 s
+    timed groups, `;R` repeats, the command queue, WebSocket lines, config-pull replies - so a command typed mid-search runs ~1.5 s
     late instead of sending on the visited channel (a relayed `?OTA,BEGIN` was lost that way). A new sender or command
     path in `loop()` must hold too, or it transmits to nobody. A scan wider than the mesh channel puts the radio back on the home
     channel itself when it ends (`csFullScanDone`), rather than trusting the driver to return an unassociated station
@@ -328,6 +350,8 @@ g++ -std=c++11 -Wall -Wextra -O2 tests/config_parts_test.cpp -o config_parts_tes
 g++ -std=c++11 -Wall -Wextra -O2 tests/seqnames_page_test.cpp -o seqnames_page_test && ./seqnames_page_test
 # STATS / ETM / SEQGET results in parts (split, header, join, the requester's clock; WCB_ResultWire.h, shared too)
 g++ -std=c++11 -Wall -Wextra -O2 tests/result_parts_test.cpp -o result_parts_test && ./result_parts_test
+# which HCR replies go on to the mesh (the <QL,...> WAV list) and as what bytes; ;H,WAVLIST / ?HCR,GET,WAV (WCB_HcrForward.h)
+g++ -std=c++11 -Wall -Wextra -O2 tests/hcr_forward_test.cpp -o hcr_forward_test && ./hcr_forward_test
 
 # Hardware-in-the-loop — real boards on Greg's bench, pyserial only (docs/HIL_TESTING.md)
 python tests/hil/gui.py                  # the GUI Greg uses: devices, wiring, tests, log

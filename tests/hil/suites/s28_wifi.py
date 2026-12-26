@@ -1824,6 +1824,17 @@ def ws_stalled_client_costs_nothing(bench):
                 ws.sock.close()
             except OSError:
                 pass
+            # Stay on W1's access point until W1 lets the session go. W1 closed the stuck client with a FIN queued
+            # behind the output the client never took (no SO_LINGER in the core's lwIP: WCB_WS.cpp wsClose), so only
+            # the Mac's RST, sent as this socket closes with bytes unread, frees that output at once. One lost RST and
+            # W1 holds it until TCP gives up, minutes later: run 20261221-084901 left with W1 at 9736 of 16912 bytes,
+            # and the next test's PC could not join W1's access point. While the PC is still here, W1's next
+            # retransmission or window probe draws another RST from the Mac; once the PC has left, nothing answers.
+            # The check below, after the PC has left, still fails a session that holds memory for good.
+            back_ap, last_ap, took_ap = _heap_back(w, heap0, within=60.0)
+            bench.note(f"ws.stalled_client_costs_nothing: with the PC still on W1's access point W1's free heap was "
+                       f"{last_ap} {took_ap:.0f} s after the client closed its socket"
+                       f"{'' if back_ap else ' - not back yet when the PC left'}")
     _left_clean(bench, w, problems)
     back, last, took_s = _heap_back(w, heap0)
     bench.note(f"ws.stalled_client_costs_nothing: W1's free heap {heap0} before the PC joined, {last} "
@@ -1831,6 +1842,161 @@ def ws_stalled_client_costs_nothing(bench):
     if not back:
         problems.append(f"20 s after the PC left W1's free heap is {last} bytes, not back within 3 KB of the {heap0} it "
                         f"had before: the stalled client's session still holds memory (the next client cannot join)")
+    assert not problems, "; ".join(problems)
+
+
+STUCK_LOW_OK = 4096   # W1's free heap may not fall below this while a client is stuck (WCB_WS.cpp WS_TCP_QUEUE_CAP)
+STUCK_FEED_S = 2.0          # after the first drop, a ?backup this often keeps W1 owing the stuck client output
+STUCK_CLOSE_WAIT_S = 45.0   # the Mac's socket took ~40 KB before its window shut (run 20261014-021636), then 10 s
+
+
+def _heap_now(w):
+    """W1's (free heap, min since boot) in bytes from its ?WIFI block, or (None, None)."""
+    m = re.match(r"^(\d+) bytes \(min since boot (\d+)\)", _status(w).get("Free heap", ""))
+    return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+
+
+@test("ws.stuck_client_reset_at_close", "OPT-IN (wifi_pc): a WebSocket client that stops reading holds W1's memory only until it is closed as stuck. W1 is restarted first, so 'min since boot' is this test's low; ?backup on USB until W1 drops lines for the client and goes on until '[WS] closed 1 client(s) that took no output', and 1 s later - the PC still on W1's access point, its socket still open - W1's free heap is back within 2 KB of what it had with the client open and nothing queued: the connection was reset at the close, not left holding its output until the PC leaves. W1's free heap never fell below 4 KB in the stall (a low the join alone made is not counted), and is back after the PC leaves", needs=["wcb1"], links=[], opt_in="wifi_pc")
+def ws_stuck_client_reset_at_close(bench):
+    """Full run 20261221-084901: ws.stalled_client_costs_nothing's client was closed as stuck (WS_STUCK_MS) with its FIN
+    queued behind output it never took, the Mac's reset to it was lost, and W1 held ~7 KB until a reboot more than 11
+    minutes later. resetLeftovers (e72753b) freed it when the last station left the access point - W1 at 6352 bytes
+    with the closed session's socket still open, 17044 once the PC left (run 20261221-210639, this test's first form,
+    ws.stuck_client_freed_when_station_leaves) - and the fill took W1 to 924 bytes free on the way. WCB_WS.cpp now
+    resets a stuck session's connection at its close (resetStuckConns), and a client may have at most two segments
+    in lwIP's send queue (WS_TCP_QUEUE_CAP): on f8f29d3 the reset held (16420 bytes free 1 s after the close, 16064
+    joined) but a free-heap cap at each send did not keep the low up - 1832, the whole send buffer held for the stuck
+    client plus ?backup's own 4.1 KB (run 20261222-083010). The socket stays open until the PC has left, so no reset
+    from it ever reaches W1. Every reading notes free heap / min since boot."""
+    problems, phases, low_joined, low_stall = [], [], None, None
+    w1 = usb_wcb(bench)
+    bm = w1.reboot()
+    try:
+        w1.dev.expect(r"^\[WIFI\] SoftAP ", timeout=15, since=bm)
+    except AssertionError:
+        raise AssertionError("W1's access point did not come back after the restart that starts this test")
+    time.sleep(2.0)
+    heap0, low = _heap_now(w1)                               # before the PC joins: what W1 has to come back to
+    phases.append(f"booted {heap0}/{low}")
+    ws, m_leave = None, None
+    try:
+        with _pc_on_w1_ap(bench, problems) as (w, ip, _):
+            ws = _ws_open_slow(ip, 2048)
+            assert ws is not None, f"could not open ws://{ip}/ws with a lease held"
+            _ws_quiet(ws, quiet=0.6, cap=4)
+            joined, low_joined = _heap_now(w)                # the PC on, the client open and quiet: nothing queued
+            phases.append(f"joined {joined}/{low_joined}")
+            m = w.dev.mark()
+            _, full = _fill_until_dropped(w, m)              # the client reads nothing from here on
+            if not full:
+                raise Skip("the ?backup output never filled the client's window: no stuck close to test")
+            phases.append("filled %s/%s" % _heap_now(w))
+            # A first drop does not mean the client's window is shut: the Mac's socket can still take what W1 queued,
+            # and with nothing owed there is no stuck close (run 20261221-214335). So output goes on, a ?backup every
+            # STUCK_FEED_S, until W1 closes the client, which it does WS_STUCK_MS after the window shuts.
+            stuck_rx = r"^\[WS\] closed (\d+) client\(s\) that took no output for (\d+) s"
+            end, hit = time.monotonic() + STUCK_CLOSE_WAIT_S, None
+            while hit is None and time.monotonic() < end:
+                hit = next((re.match(stuck_rx, x) for x in w.dev.since(m) if re.match(stuck_rx, x)), None)
+                if hit is None:
+                    w.run("?backup", timeout=15)
+                    time.sleep(STUCK_FEED_S)
+            if hit is None:
+                problems.append(f"W1 never closed the client that stopped reading (no '[WS] closed N client(s) that "
+                                f"took no output' within {STUCK_CLOSE_WAIT_S:.0f} s of its first dropped line, output "
+                                f"going on)")
+            else:
+                time.sleep(1.0)
+                held, low_stall = _heap_now(w)
+                phases.append(f"closed {held}/{low_stall}")
+                if joined is not None and held is not None and held < joined - 2000:
+                    problems.append(f"1 s after the stuck close, with the PC still on W1's access point, W1's free "
+                                    f"heap is {held} bytes, not back within 2 KB of the {joined} it had with the "
+                                    f"client open and nothing queued: the closed session's connection still holds "
+                                    f"its output")
+            m_leave = w1.dev.mark()                          # the PC leaves next, the socket still open
+    finally:
+        if ws is not None:
+            try:
+                ws.sock.close()                              # on another network by now: its reset reaches nobody
+            except OSError:
+                pass
+    back, last, took_s = _heap_back(w1, heap0)
+    f, low = _heap_now(w1)
+    phases.append(f"left {f}/{low}")
+    bench.note("ws.stuck_client_reset_at_close: W1's free heap/min since boot: " + ", ".join(phases))
+    if m_leave is not None:
+        left = [x.strip() for x in w1.dev.since(m_leave) if x.startswith("[WS] reset ")]
+        if left:
+            bench.note(f"ws.stuck_client_reset_at_close: as the PC left W1 said '{left[0]}'")
+    if not back:
+        problems.append(f"20 s after the PC left W1's free heap is {last} bytes, not back within 3 KB of the {heap0} it "
+                        f"had before: the stuck client's connection still holds memory (the next client cannot join)")
+    # The stall's own low: the join alone took W1 to 4636 once (run 20261221-214547), before any output - not this
+    # test's to judge - so only a low that fell further between the join and 1 s after the stuck close counts.
+    if low_stall is not None and low_joined is not None and low_stall < low_joined and low_stall < STUCK_LOW_OK:
+        problems.append(f"W1's free heap fell to {low_stall} bytes with the client stuck (from {low_joined} after the "
+                        f"join): at least {STUCK_LOW_OK} must stay free (WCB_WS.cpp WS_TCP_QUEUE_CAP)")
+    _left_clean(bench, w1, problems)
+    assert not problems, "; ".join(problems)
+
+
+def _frames_in(w):
+    """W1's ?WIFI 'Frames in' counts (apRxCopy, WCB_WiFi.cpp) -> (copied, kept), or (None, None) if it prints none."""
+    m = re.match(r"^(\d+) copied out of the WiFi buffers, (\d+) kept in them", _status(w).get("Frames in", ""))   # then the multicast dropped
+    return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+
+
+# Frames a 40-line burst must add to 'copied': the PC's TCP merges small sends (23 for 40 lines in run 20261223-203256),
+# and a firmware without the copy prints no 'Frames in' line at all.
+RX_COPIED_MIN = 10
+
+
+@test("ws.rx_frames_copied", "OPT-IN (wifi_pc): frames from the PC leave the WiFi driver's receive buffers at once (apRxCopy): with a client open on W1's access point, 40 one-line ;S0 frames sent with the loop free all run, in order, and ?WIFI 'Frames in' counts at least 10 more frames copied out of the WiFi buffers and none more kept in them", needs=["wcb1"], links=[], opt_in="wifi_pc")
+def ws_rx_frames_copied(bench):
+    """Heap probe 2026-12-23 (runs 20261223-193224, -194023, -194650, on 9aeebd6): the WiFi driver handed lwIP each
+    frame from the PC in its own receive buffer, 2,432 bytes whatever the frame - 2-6 of them out at most of W1's lows,
+    six (14 KB, carrying 160 bytes of IP) in this burst. apRxCopy (WCB_WiFi.cpp) copies each frame into a pbuf of its
+    own size and frees the driver's buffer before lwIP queues it; on that build no 2,432-byte buffer was out at any
+    low, and this burst's low rose from ~5.3 KB to ~9.1 KB (run 20261223-201721). The heap's low is noted, not asserted:
+    the PC's join sends ~1.4 KB mDNS frames, which a copy cannot shrink, at moments of their own. A frame 'kept' went to
+    lwIP in the driver's buffer because the heap could not copy it."""
+    problems, ran, counts = [], [], []
+    tag = marker("C")
+    with _pc_on_w1_ap(bench, problems) as (w, ip, _):
+        c0, k0 = _frames_in(w)
+        if c0 is None:
+            raise AssertionError("?WIFI prints no 'Frames in' line: this firmware hands lwIP the WiFi driver's buffers")
+        ws = _ws_open(ip)
+        assert ws is not None, f"could not open ws://{ip}/ws with a lease held"
+        try:
+            _ws_quiet(ws, quiet=0.6, cap=4)
+            c1, k1 = _frames_in(w)
+            m = w.dev.mark()
+            for k in range(40):
+                ws.send_text(f";S0{tag}{k:02d}\n")
+            try:
+                w.dev.expect(rf"^{tag}39$", timeout=15, since=m)
+            except AssertionError:
+                pass                                         # counted below
+            _ws_quiet(ws, quiet=0.6, cap=6)
+            ran = [x.rstrip() for x in w.dev.since(m) if x.startswith(tag)]
+            c2, k2 = _frames_in(w)
+            free, low = _heap_now(w)
+        finally:
+            ws.close()
+        counts = [c0, c1, c2, k0, k1, k2]
+    bench.note(f"ws.rx_frames_copied: 'Frames in' copied {c0} on the join, {c1} with the client open, {c2} after the "
+               f"40 lines; kept {k0}, {k1}, {k2}; W1's free heap {free}, min since boot {low}")
+    if ran != [f"{tag}{k:02d}" for k in range(40)]:
+        problems.append(f"{len(ran)} of the 40 lines ran, in order: {ran[:3]} ... {ran[-3:]}")
+    if counts and counts[2] - counts[1] < RX_COPIED_MIN:
+        problems.append(f"'Frames in' counted {counts[2] - counts[1]} frames copied for the 40 lines, not "
+                        f"{RX_COPIED_MIN} or more: the access point's receive hook is not apRxCopy")
+    if counts and counts[5] != counts[4]:
+        problems.append(f"{counts[5] - counts[4]} frame(s) of the 40 lines went to lwIP in the WiFi driver's buffer "
+                        f"('kept'): the heap could not copy them")
+    _left_clean(bench, w, problems)
     assert not problems, "; ".join(problems)
 
 

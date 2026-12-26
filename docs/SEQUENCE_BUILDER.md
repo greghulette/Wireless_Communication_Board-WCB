@@ -10,7 +10,7 @@ shows a timing strip: when each of its commands fires, coloured by device.
 | `Wizard/seq-builder.js` | The builder: a pure core (parse, compile, analyze, routes, library decode) that also loads under Node, and the UI |
 | `Wizard/seq-builder.css` | Its styles, built on the Wizard's theme tokens |
 | `Wizard/cmdlib/droidnet/` | The DroidNet command library: a copy of NaviCore's vendored snapshot (see its `NOTICE.md`) |
-| `Wizard/cmdlib/wcb/` | WCB boards the snapshot lacks: Maestro at the firmware's ranges, DFPlayer, variables, PWM, serial text |
+| `Wizard/cmdlib/wcb/` | WCB boards the snapshot lacks: Maestro at the firmware's ranges, DFPlayer, variables, PWM, serial text, repeats (`;R`) |
 | `Wizard/app.js` | Three hooks: the TIMELINE button and timing strip in `appendSequenceRow`, the strip's refresh in `updateSeqValCount` |
 | `Wizard/index.html` | The stylesheet, the script (after `app.js`), and the **+ Timeline** button in the Stored Sequences header |
 
@@ -75,10 +75,14 @@ text. It reports adding such a command to a timed sequence as an error.
 | error | A command contains the delimiter | It would split into separate commands |
 | error | A command is a delay or an IF | Time comes from the timeline, conditions from the IF field |
 | error | A step runs this sequence itself | Refused by the cycle guard (docs/SEQUENCE_INVENTORY.md §3c) |
+| error | A repeat (`;R`) that is not `;R<sequence>,<ms>,<most runs>[,UNTIL,<condition>]`, runs more often than every 100 ms or less often than every 30 minutes, at most 0 or over 10,000 times, has a malformed `UNTIL`, or repeats this sequence itself | Each refused when the repeat starts (`WCB_SeqRepeat.cpp` `seqRepeatCommand`, docs/SEQUENCE_INVENTORY.md §3e) |
+| error | A step's IF condition is malformed: a term with no operator or no variable, a right side that is not an integer or `true`/`false` (`lift==1`, `lift=on`), AND/OR misplaced or missing (`sbCondProblem`) | The board skips a step whose IF is malformed (`evaluateIfCondition`, docs/VARIABLES_DESIGN.md §2) |
 | error | A field is out of its declared range, or a required one is empty | The library's `params` |
 | error | Over 3,999 characters | The store's limit (docs/SEQUENCE_INVENTORY.md §3d) |
 | warn | A step runs a sequence that has delays of its own, and steps follow it | One timed chain runs at a time: starting the second replaces the first, and this sequence's remaining steps never run (`command_timer.cpp:105`) |
 | warn | A step runs a sequence this board does not have | A recall inside a body runs this board's copy only (`WCB.ino:8471`) |
+| warn | A step repeats a sequence this board does not have | The board refuses to start the repeat |
+| warn | A step repeats a sequence that has delays of its own | Each run of the repeat starts a timed chain and replaces the one running then, this sequence's own included when steps follow the repeat |
 | warn | Over 2,400 characters, for a board that does not say it takes 3,999 | A classic ESP32 on firmware before 2026-10-24 runs short of heap saving more (docs/SEQUENCE_INVENTORY.md §3b); one on later firmware says `mgmt.rx24`, and an ESP32-S3 always took it (app.js `boardTakesLongSave`) |
 | warn | A device command went to a port by default | No board has a port labelled for that device |
 | info | IF in a timed sequence | Conditions are evaluated when the chain is read, at the start, not when their step fires |
@@ -124,7 +128,8 @@ of NaviCore's `config_tool/cmdlib/`, so the WCB Wizard, NaviCore's config tool a
 present the same library:
 
 - `droidnet/`: the vendored DroidNet snapshot, NaviCore's local modifications included.
-- `wcb/`: the WCB's own boards. Maestro at the firmware's ranges, DFPlayer, variables, PWM and serial text, plus
+- `wcb/`: the WCB's own boards. Maestro at the firmware's ranges, DFPlayer, variables, PWM, serial text and repeats
+  (`;R`: *Repeat a sequence*, *…until a condition holds*, and the two stops, in *WCB · Actions* under *Repeat*), plus
   DroidNet's trigger for a Maestro sequence it holds by name, `@A<name>`, which DroidNet reads on the WCB's Serial 0
   (USB). That trigger is a device string, so it is written `;S0@A<name>`, or `;W<n>,;S0@A<name>` for DroidNet on
   another board. It is recognised in either case (`@a…` too).
@@ -166,7 +171,7 @@ each WCB verb translated both ways (`sbToCanon` / `sbFromCanon`). Device strings
 ## 5. On the page
 
 - **Lanes.** Each lane is the device a command reaches (`sbLaneOf`): a Maestro id, the MP3 Trigger, a WLED id,
-  Sequences, Variables, and so on. A device string the library knows is its device's lane, named by the device with
+  Sequences (a run, `;C`, and a repeat, `;R`), Variables, and so on. A device string the library knows is its device's lane, named by the device with
   the port underneath ("FlthyHPs Holoprojectors / This board · S1"), so two devices on one port are two lanes. Only a
   string the library does not know shares a lane by port. A lane per port put every unlabelled device in one "S1" lane
   in one colour. Steps too close to label at the current zoom stack into rows, and past three rows they shrink to
@@ -257,6 +262,9 @@ Newest first. One row per change that altered what this document describes.
 
 | Date | Commit | Change | Why |
 |---|---|---|---|
+| 2026-12-06 | branch `storage-8mb` | §2: a malformed IF or `UNTIL` condition is an error (`sbCondProblem`, the firmware's parse in JavaScript); `seq_big_gen` is a reserved key. | The firmware now reads a condition's right side strictly - an integer or `true`/`false` - where `toInt()` had read `lift==1` and `lift=true` as `lift == 0` (Travis's review of the branch). |
+| 2026-12-06 | branch `storage-8mb` | §4: `cmdlib/wcb` (NaviCore's, copied byte for byte) offers the repeats in *WCB · Actions → Repeat*: *Repeat a sequence*, *…until a condition holds* (a stored-sequence picker, the interval and count as ranged fields, the condition as text), and the two stops. The STOP forms come before the start forms, and the UNTIL form before the plain one, so a first-match decoder names them right. | Greg: build `;R` into the builder's picker, not only **+ Custom**. Its home is NaviCore's library, so NaviCore's action editor gets it too. |
+| 2026-12-06 | branch `storage-8mb` | §2, §5: a repeat (`;R`) is a step in the Sequences lane (`sbLaneOf`), read by `sbRepeatOf`; `sbAnalyze` flags what the board refuses when it starts one, a repeat of a missing sequence, and one of a timed sequence. The command library is unchanged: it is NaviCore's, byte for byte. | The firmware's new `;R` (docs/SEQUENCE_INVENTORY.md §3e). Without this it drew in "Other commands" with no checks. |
 | 2026-11-05 | (this commit) | Zoom out goes until the view spans 30 minutes or the whole sequence, whichever is longer (`sbPpsMin`), in place of a fixed 10 px/s; ruler steps to 12 h, `h:mm:ss` labels | Greg: zoom out "looks like its capped at 3:30 ... the timer can support much longer" |
 | 2026-10-25 | `88e0531` | §5 and §7: NaviCore's action timeline (button taps, switch positions) uses this palette and these home slots, held equal by a unit test | Greg: "i kind of like that [the timeline] and want to implement it on the navicore as well" |
 | 2026-10-21 | `f733e1a` | A step's box stands apart from its dot, `SB_EV_GAP` (10 px) to the right; the dot alone sits at the time | Greg: "move the text off to the right slightly of the dot. not connected" |

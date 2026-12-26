@@ -9,6 +9,11 @@
 #include <esp_wifi.h>
 #include <esp_netif.h>                 // esp_netif_dhcps_option / _stop / _start
 #include "dhcpserver/dhcpserver.h"     // dhcps_offer_t, OFFER_ROUTER
+#include <esp_event.h>
+#include <esp_netif_net_stack.h>       // esp_netif_get_netif_impl: the access point's lwIP netif (apRxCopy)
+#include <esp_private/wifi.h>          // esp_wifi_internal_reg_rxcb / _free_rx_buffer (apRxCopy)
+#include <lwip/netif.h>
+#include <lwip/pbuf.h>
 #include "WCB_ChanSync.h"              // JOIN follows its network across channels (docs/CHANNEL_SYNC.md §5)
 
 // Defined in WCB.ino.
@@ -142,6 +147,75 @@ static bool csFollow(unsigned long now);
 // ════════════════════════════════════════════════════════════════════════════
 //  Bring-up
 // ════════════════════════════════════════════════════════════════════════════
+// ── Frames from the access point's stations leave the driver's buffers at once ──
+// The WiFi driver hands lwIP each received frame IN its receive buffer, and holds that buffer until lwIP - and, for
+// TCP data, the WebSocket server - is done with the frame. The buffer does not shrink to the frame: the heap probe
+// (2026-12-23) found 2,432-byte buffers holding 40-byte TCP ACKs and one-line commands, 2-6 of them at most of W1's
+// lows with a PC on its access point - six, 14 KB, carrying 160 bytes of IP, for 40 one-line WebSocket frames - and a
+// PC's join took ~5 KB that way. This core's lwIP is built without CONFIG_LWIP_L2_TO_L3_COPY, so the access point's
+// receive hook is replaced by one that makes that copy (esp_netif's wlanif_input does the same when it is on): each
+// frame reaches lwIP in a pbuf of its own size, and the driver's buffer is freed before the frame is queued. A frame
+// the heap cannot copy takes the stock path (esp_netif_receive) in its driver buffer, as before. The STA interface
+// (JOIN) keeps the stock hook.
+//
+// Multicast from a station is dropped here, before any copy. Nothing on this access point listens for it - no mDNS,
+// no multicast UDP, no IPv6 address on the netif - so lwIP threw it away anyway, but only after holding it: a Mac's
+// mDNS announcements (~1.4 KB each, several at once) landed on top of ?backup and a stuck client's output and took W1
+// to 680 bytes free (HIL ws.stuck_client_reset_at_close, run 20261223-212248; heap probe run 20261223-212606).
+// Broadcast (ARP, DHCP) goes on to lwIP.
+//
+// esp_netif installs its own hook at every WIFI_EVENT_AP_START, so this one is installed by handlers for AP_START and
+// AP_STACONNECTED registered after esp_netif's (WiFi.mode() created the netif and its handlers before
+// wcbWifiStartAP registers these): for one event, handlers run in the order they were registered.
+static esp_netif_t       *apRxNetif  = nullptr;
+static struct netif      *apRxLwip   = nullptr;
+static volatile uint32_t  apRxCopied = 0;   // frames copied out of the driver's buffer (WiFi task)
+static volatile uint32_t  apRxKept   = 0;   // frames the heap could not copy: lwIP took them in the driver's buffer
+static volatile uint32_t  apRxMcast  = 0;   // multicast frames dropped before lwIP (nothing here listens for them)
+
+static esp_err_t apRxCopy(void *buffer, uint16_t len, void *eb) {
+    const uint8_t *dst = static_cast<const uint8_t *>(buffer);   // an Ethernet frame: the destination MAC first
+    if (dst && len >= 6 && (dst[0] & 1) &&
+        !(dst[0] == 0xFF && dst[1] == 0xFF && dst[2] == 0xFF && dst[3] == 0xFF && dst[4] == 0xFF && dst[5] == 0xFF)) {
+        esp_wifi_internal_free_rx_buffer(eb);
+        apRxMcast++;
+        return ESP_OK;
+    }
+    struct netif *nif = apRxLwip;
+    if (nif && buffer && netif_is_up(nif)) {
+        struct pbuf *p = pbuf_alloc(PBUF_RAW, len, PBUF_RAM);
+        if (p) {
+            memcpy(p->payload, buffer, len);
+            esp_wifi_internal_free_rx_buffer(eb);
+            apRxCopied++;
+            if (nif->input(p, nif) != ERR_OK) pbuf_free(p);
+            return ESP_OK;
+        }
+    }
+    if (!apRxNetif) {
+        esp_wifi_internal_free_rx_buffer(eb);
+        return ESP_FAIL;
+    }
+    apRxKept++;
+    return esp_netif_receive(apRxNetif, buffer, len, eb);   // frees the buffer itself, whatever becomes of the frame
+}
+
+static void apRxInstall(void *, esp_event_base_t, int32_t, void *) {
+    esp_netif_t *n = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");   // esp_netif_create_default_wifi_ap()'s key
+    if (!n) return;
+    apRxLwip  = static_cast<struct netif *>(esp_netif_get_netif_impl(n));
+    apRxNetif = n;
+    esp_wifi_internal_reg_rxcb(WIFI_IF_AP, apRxCopy);
+}
+
+static void apRxRegister() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_AP_START, apRxInstall, nullptr, nullptr);
+    esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_AP_STACONNECTED, apRxInstall, nullptr, nullptr);
+}
+
 // Host the AP. Called from wcbWifiStart(), i.e. BEFORE esp_now_init().
 static void wcbWifiStartAP() {
     // FAIL CLOSED ON THE PASSWORD. WiFi.softAP() with an empty passphrase
@@ -163,6 +237,7 @@ static void wcbWifiStartAP() {
     // AP_STA, not AP: ESP-NOW rides the STA interface, and tearing that down
     // would take the mesh with it.
     WiFi.mode(WIFI_AP_STA);
+    apRxRegister();   // after the netif and esp_netif's own handlers exist (apRxCopy)
 
     // CHANNEL IS THE THIRD PARAMETER AND DEFAULTS TO 1. Pass meshChannel
     // explicitly. Once an AP owns the radio, nothing later moves it — the
@@ -172,6 +247,7 @@ static void wcbWifiStartAP() {
     if (WiFi.softAP(ssid.c_str(), wcbWifiApPass.c_str(), meshChannel, /*hidden=*/0, /*max_conn=*/4)) {
         wifiUp = true;
         csApUp = true;                       // channel sync asks what RUNS, not what ?WIFI saved since (wcbWifiCanHop)
+        apRxInstall(nullptr, nullptr, 0, nullptr);   // if AP_START was handled before apRxRegister; harmless otherwise
 
         // NO DEFAULT GATEWAY. This AP is a local management link with no upstream,
         // so it must not advertise itself as the router (DHCP option 3). If it does,
@@ -713,6 +789,10 @@ static void wcbWifiPrintStatus() {
     // Whether a token is set, never what it is. "set" / "none" lead the value: the line is read by tools.
     Serial.printf("Token         : %s\n", wcbWifiToken[0] ? "set" :
                   wcbWifiMode == WCB_WIFI_JOIN ? "none - JOIN will not start (?WIFI,TOKEN,<token>)" : "none");
+    // apRxCopy's counts: a frame "kept" reached lwIP in the driver's 2.4 KB buffer because the heap could not copy it.
+    if (csApUp)
+        Serial.printf("Frames in     : %lu copied out of the WiFi buffers, %lu kept in them, %lu multicast dropped\n",
+                      (unsigned long)apRxCopied, (unsigned long)apRxKept, (unsigned long)apRxMcast);
     Serial.printf("Free heap     : %u bytes (min since boot %u)\n",
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),       // byte-addressable only: see ?STATS
                   (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
