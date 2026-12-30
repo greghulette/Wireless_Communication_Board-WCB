@@ -18,10 +18,13 @@ from _ixpy import case, check  # noqa: E402
 
 class _FakeSerial:
     """What identify_serial uses of serial.Serial: set lines and settings, open, write, read, flush, close. The reply to
-    the first write comes from `reply`; `fail_open` raises from open()."""
+    a PING comes from `reply`, the reply to the doorway questions (?WDP,DUMP) from `doorway`; `fail_open` raises from
+    open(). Every port opened and every write is recorded."""
     reply = b""
+    doorway = b""
     fail_open = None
     opened = []
+    written = []
 
     def __init__(self, *a, **k):
         self.port = self.baudrate = self.timeout = None
@@ -34,8 +37,11 @@ class _FakeSerial:
             raise _FakeSerial.fail_open
 
     def write(self, data):
+        _FakeSerial.written.append(bytes(data))
         if b'"PING"' in data:
             self._out += _FakeSerial.reply
+        if b"?WDP,DUMP" in data:
+            self._out += _FakeSerial.doorway
         return len(data)
 
     def read(self, n):
@@ -52,16 +58,23 @@ class _FakeSerial:
         pass
 
 
-def _identify(port, reply=b"", fail_open=None):
+def _identify(port, reply=b"", fail_open=None, usb=None, doorway=b""):
+    """identify_serial(port) on the fake Serial. `usb` is the port's (vid, pid, serial_number) as the OS would list it;
+    None leaves discover._usb_ids alone, which finds no such port (a fake's name) and answers no descriptor."""
     import serial
     import discover
-    real = serial.Serial
-    _FakeSerial.reply, _FakeSerial.fail_open, _FakeSerial.opened = reply, fail_open, []
+    real, real_ids = serial.Serial, getattr(discover, "_usb_ids", None)
+    _FakeSerial.reply, _FakeSerial.doorway, _FakeSerial.fail_open = reply, doorway, fail_open
+    _FakeSerial.opened, _FakeSerial.written = [], []
     serial.Serial = _FakeSerial
+    if usb is not None:
+        discover._usb_ids = lambda p: usb
     try:
         return discover.identify_serial(port, timeout=0.6), list(_FakeSerial.opened)
     finally:
         serial.Serial = real
+        if real_ids is not None:
+            discover._usb_ids = real_ids
 
 
 @case("control: a direct PONG on the port identifies a NaviCore", group="direct_pong_should")
@@ -92,6 +105,99 @@ def busy_and_leash(ctx):
     got, opened = _identify("COMOTHER", b'{"type":"PONG","version":"v0"}\n')
     check(opened == [] and got == {"version": None, "busy": False},
           f"a port outside INTELLEX_SERIAL_ALLOW: opened {opened}, answered {got}")
+
+
+# ------------------------------------------------------------------ group "serial_scan" (intellex.identify_serial_scan)
+# What the chooser's serial scan may ask, and what it learns (Intellex src/discover.py serial_question, identify_serial,
+# _identify_wcb_serial, _held_elsewhere). The descriptors are the bench's own (2026-12-30): W2's CP2102N, W1's CH9102F,
+# W3's CH343, the Kyber's classic CP2102 at serial 0001.
+CP2102N_SN = "0031e8df361bef11863716764909ffd0"
+SELF_DOME = (b"Unknown command: RELAY,WIFI\r\nType '? ?' for help\r\n"
+             b"[WDP:N=2,CLIENT=0,ALIAS=Dome,HW=24,HWREV=,FW=7.1.2_hil,CAP=00D4,CTRL=20,MAESTRO=2,AGE=0,SEEN=1,PEER=3]\r\n"
+             b"[WDPIF:N=2,S=1,DEV=Maestro 2]\r\n"
+             b"[WDP:N=1,CLIENT=0,ALIAS=Body,HW=1,HWREV=,FW=7.1.2_hil,CAP=00D0,CTRL=20,MAESTRO=1,AGE=26,SEEN=1,PEER=1]\r\n"
+             b'{"sys":1,"type":"PONG","id":20,"version":"v0.2.0_hil"}\r\n'
+             b"[WDP:N=20,CLIENT=1,ALIAS=NaviCore,HW=0,HWREV=NaviCore v2,FW=v0.2.0_hil,PEER=0]\r\n"
+             b"[WDP:END,count=2]\r\n")
+
+
+@case("serial_question: Espressif native USB and a port with no descriptor are PINGed; a CP2102N (factory-unique "
+      "serial), a CH9102F and a CH343 get the doorway questions; a classic CP2102 at serial 0001 (the Kyber), a CP210x "
+      "with no serial, a CH340, a CH341, FTDI and an Arduino's own USB are never opened", group="serial_scan")
+def question_table(ctx):
+    import discover
+    problems = []
+    for vid, pid, sn, want in ((0x303A, 0x1001, "E0:72:A1:D6:FF:90", "navicore"), (None, None, "", "navicore"),
+                               (0x10C4, 0xEA60, CP2102N_SN, "wcb"), (0x1A86, 0x55D4, "52D2060605", "wcb"),
+                               (0x1A86, 0x55D3, "5B7B060257", "wcb"), (0x10C4, 0xEA60, "0001", None),
+                               (0x10C4, 0xEA60, "", None), (0x1A86, 0x7523, "", None), (0x1A86, 0x5523, "", None),
+                               (0x0403, 0x6001, "A50285BI", None), (0x2341, 0x0043, "75833353035351A0E1E1", None)):
+        got = discover.serial_question(vid, pid, sn)
+        if got != want:
+            problems.append(f"{vid}:{pid} serial {sn!r}: {got!r}, expected {want!r}")
+    check(not problems, "; ".join(problems))
+
+
+@case("a WCB bridge port is asked ?RELAY,WIFI and ?WDP,DUMP and never PINGed, and named by its WDP self row - not by a "
+      "peer row or a NaviCore PONG the mesh mirrors; a relay's [relay] line makes it a relay; a silent one names "
+      "nothing", group="serial_scan")
+def wcb_named(ctx):
+    os.environ["INTELLEX_SERIAL_ALLOW"] = "COMWCB"
+    problems = []
+    got, opened = _identify("COMWCB", usb=(0x10C4, 0xEA60, CP2102N_SN), doorway=SELF_DOME,
+                            reply=b'{"type":"PONG","version":"v9_should_not_be_asked"}\n')
+    want = {"version": None, "busy": False, "kind": "wcb", "alias": "Dome", "id": 2, "fw": "7.1.2_hil"}
+    if opened != ["COMWCB"] or got != want:
+        problems.append(f"W2's CP2102N: opened {opened}, answered {got}, expected {want}")
+    sent = b"".join(_FakeSerial.written)
+    if b"PING" in sent or b"?RELAY,WIFI\n" not in sent or b"?WDP,DUMP\n" not in sent:
+        problems.append(f"W2's CP2102N was sent {sent!r}: the two doorway questions and no PING")
+    relay = (b"[relay] mgmt relay, wifi AP up\r\n"
+             b"[WDP:N=19,CLIENT=0,ALIAS=Mgmt Relay,HW=32,FW=1.4.0_hil,PEER=3]\r\n[WDP:END,count=0]\r\n")
+    got, _ = _identify("COMWCB", usb=(0x1A86, 0x55D4, "52D2060605"), doorway=relay)
+    want = {"version": None, "busy": False, "kind": "relay", "alias": "Mgmt Relay", "id": 19, "fw": "1.4.0_hil"}
+    if got != want:
+        problems.append(f"a relay on a CH9102F: {got}, expected {want}")
+    got, opened = _identify("COMWCB", usb=(0x1A86, 0x55D3, "5B7B060257"), doorway=b"probe 3 ready\r\n")
+    if opened != ["COMWCB"] or got != {"version": None, "busy": False}:
+        problems.append(f"a CH343 that is not a WCB: opened {opened}, answered {got}, expected nothing named")
+    check(not problems, "; ".join(problems))
+
+
+@case("the chips a scan must not open are never opened, even when asked by name: the Kyber's classic CP2102 (it resets "
+      "on every open), a CH340 and FTDI", group="serial_scan")
+def never_opened(ctx):
+    os.environ["INTELLEX_SERIAL_ALLOW"] = "COMKYBER"
+    problems = []
+    for label, usb in (("the Kyber's CP2102 at serial 0001", (0x10C4, 0xEA60, "0001")),
+                       ("a CH340", (0x1A86, 0x7523, "")), ("FTDI", (0x0403, 0x6001, "A50285BI"))):
+        got, opened = _identify("COMKYBER", usb=usb, doorway=SELF_DOME, reply=b'{"type":"PONG","version":"v0"}\n')
+        if opened or got != {"version": None, "busy": False}:
+            problems.append(f"{label}: opened {opened}, answered {got}")
+    check(not problems, "; ".join(problems))
+
+
+@case("a port another program holds reads as busy on every platform: Windows' Access is denied, Linux's EBUSY, and "
+      "macOS's failed exclusive lock (EAGAIN) - which read as 'did not answer' until 2026-12-30; a port that has gone "
+      "is not busy", group="serial_scan")
+def busy_everywhere(ctx):
+    import serial
+    os.environ["INTELLEX_SERIAL_ALLOW"] = "COMHELD"
+    problems = []
+    for label, err, want in (
+            ("Windows", PermissionError(13, "Access is denied."), True),
+            ("Linux", serial.SerialException(16, "could not open port /dev/ttyUSB0: [Errno 16] Device or resource "
+                                                 "busy: '/dev/ttyUSB0'"), True),
+            ("macOS", serial.SerialException(35, "Could not exclusively lock port /dev/cu.usbmodem14431201: [Errno 35] "
+                                                 "Resource temporarily unavailable"), True),
+            ("macOS, by the words alone", serial.SerialException("Could not exclusively lock port /dev/cu.x"), True),
+            ("gone", serial.SerialException(2, "could not open port /dev/cu.gone: [Errno 2] No such file or "
+                                               "directory: '/dev/cu.gone'"), False)):
+        for usb in ((0x303A, 0x1001, "E0"), (0x10C4, 0xEA60, CP2102N_SN)):
+            got, _ = _identify("COMHELD", fail_open=err, usb=usb)
+            if got != {"version": None, "busy": want}:
+                problems.append(f"{label} on {usb[0]:#06x}: {got}, expected busy {want}")
+    check(not problems, "; ".join(problems))
 
 
 # ------------------------------------------------------------------ group "bounce_macos"

@@ -812,6 +812,18 @@ def identify_direct_pong(bench):
     run_intellex_py(bench, "intellex.identify_direct_pong", "discover_units.py", args={"group": "direct_pong_should"})
 
 
+@test("intellex.identify_serial_scan", "What the chooser's serial scan asks: Espressif native USB a PING; a WCB's "
+      "bridge (CP2102N with a factory-unique serial, CH9102F, CH343) ?RELAY,WIFI and ?WDP,DUMP and no PING, named by its "
+      "self row (a relay by its [relay] line); the Kyber's classic CP2102 at serial 0001, CH340 and FTDI never opened; "
+      "a port held elsewhere busy on Windows, Linux and macOS (in-process, a fake pyserial)")
+def identify_serial_scan(bench):
+    """Intellex src/discover.py serial_question, identify_serial, _identify_wcb_serial and _held_elsewhere
+    (tests/intellex/py/discover_units.py group serial_scan). Found 2026-12-30 on the Mac bench: no WCB on USB was ever
+    named, and NaviCore held by the HIL GUI read 'did not answer as a NaviCore' - macOS's failed exclusive lock (EAGAIN)
+    matched none of the busy words."""
+    run_intellex_py(bench, "intellex.identify_serial_scan", "discover_units.py", args={"group": "serial_scan"})
+
+
 @test("intellex.flash_update_partition_edges", "Update FW's partition check where the board's table cannot be read or "
       "the build lacks a piece: app-only while the app fits the legacy 0x140000 slot and refused ('Use Flash FW "
       "instead') one byte past it; no table in the build, no read and app-only; a differing table with no bootloader in "
@@ -2371,11 +2383,23 @@ def wiki_dotted_page(bench):
       "place with the selected row's panel following; FTDI, a description and a bare port labelled; macOS debug, "
       "Bluetooth and wlan nodes skipped (Playwright; IX re-scan launcher.serial_list)")
 def ui_launcher_identify_states(bench):
-    """Intellex src/launcher.html scan (:771-866): chipLabel, worthAsking (303A only), skip, the identify .then/.catch.
+    """Intellex src/launcher.html scan (:771-866): chipLabel, askWhat (303A and the WCB bridges), skip, the identify
+    .then/.catch.
     /_api/ports and identify are fulfilled in the page (tests/intellex/specs/ui_launcher.spec.js). Found writing it
     (GUI run 20261013-000028): the attached answer returned before the panel repaint and the .catch had none, so a
     selected port kept '... — asking…' in the panel - fixed in Intellex d486fa9."""
     run_intellex_test(bench, "intellex.ui_launcher_identify_states")
+
+
+@test("intellex.ui_launcher_mac_bench", "The chooser on the Mac bench's own port list: one row per board (a CP210x's "
+      "SLAB_USBtoUART and usbserial twins by serial and location), paired Bluetooth devices skipped, NaviCore's chip then "
+      "the WCB bridges first, each WCB and relay named by its self row, the Kyber never asked; the auto-selection moves "
+      "once to the first board that names itself and never off a clicked row, even across a Rescan (Playwright)")
+def ui_launcher_mac_bench(bench):
+    """Intellex src/launcher.html scan: skip, the twin filter, askWhat, the rank sort, named(), autoSelectIfNone and
+    upgradeAutoSelection; /_api/ports and identify fulfilled in the page from the bench's 2026-12-30 list. Before it
+    the chooser showed 19 USB rows for 11 boards, auto-selected a Bluetooth headset's node and named no WCB."""
+    run_intellex_test(bench, "intellex.ui_launcher_mac_bench")
 
 
 @test("intellex.ui_launcher_wifi_watch", "The chooser's WiFi list with no droid: one hint from the most informative "

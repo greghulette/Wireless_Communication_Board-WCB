@@ -669,6 +669,74 @@ def identify_navicore_port(bench):
     assert not problems, "; ".join(problems)
 
 
+def _wdp_self(w):
+    """{"alias", "id", "fw"} from a WCB's own ?WDP,DUMP self row (PEER=3), or None. ALIAS may hold spaces."""
+    for line in w.run("?WDP,DUMP"):
+        if not line.startswith("[WDP:") or line.startswith("[WDP:END"):
+            continue
+        f = dict(part.split("=", 1) for part in line[5:].rstrip("]").split(",") if "=" in part)
+        if f.get("PEER") == "3":
+            try:
+                return {"alias": f.get("ALIAS") or None, "id": int(f.get("N")), "fw": f.get("FW") or None}
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+@test("intellex.identify_wcb_ports", "On each USB WCB's own port, a leashed host not attached to it answers POST "
+      "/_api/identify with the WCB's name - kind wcb and the alias, WCB number and firmware of the board's own ?WDP,DUMP "
+      "self row - in under 2 s; no WCB restarted: no boot announce heard by another WCB, and each answers ?VERSION when "
+      "the harness takes its port back (the chooser naming WCBs, Intellex 2026-12-30)", needs=["wcb1", "wcb2"])
+def identify_wcb_ports(bench):
+    """Intellex src/discover.py identify_serial -> _identify_wcb_serial (a WCB bridge chip is asked ?RELAY,WIFI and
+    ?WDP,DUMP, never PINGed) through host.py api_identify, on each board's real port: W1's CH9102F, W2's CP2102N, W3's
+    CH343. Asked one board at a time, so another WCB still on the harness hears any boot announce (_boot_edges). Until
+    2026-12-30 the chooser asked only Espressif native-USB ports, so every WCB on USB showed a bare chip label."""
+    require(bench)
+    others = running_intellex()
+    if others:
+        raise Skip(f"another Intellex is running (PID {others[0][0]}); a test host would contend for its ports - close "
+                   f"it first")
+    tid = "intellex.identify_wcb_ports"
+    usb = sorted(bench.usb_wcbs().items())          # [(board number, device name)]
+    problems = []
+    want = {}
+    for num, name in usb:
+        row = _wdp_self(WCB(bench.dev(name)))
+        if row is None:
+            problems.append(f"{name}: no self row in its own ?WDP,DUMP")
+        else:
+            want[name] = {"ok": True, "version": None, "busy": False, "kind": "wcb", **row}
+    assert not problems, "; ".join(problems)
+    sd = stage(bench, tid, tools="none")
+    for num, name in usb:
+        port = bench.cfg["devices"][name]["port"]
+        witness = next(n for _, n in usb if n != name)
+        wdev = WCB(bench.dev(witness)).dev
+        mark = wdev.mark()
+        with handed_over(bench, name):
+            host = IntellexHost(bench, sd, allow_ports=[port])
+            try:
+                host.start()
+                t0 = time.monotonic()
+                st, body = host.json("POST", "/_api/identify", {"port": port}, timeout=20)
+                took = time.monotonic() - t0
+            finally:
+                host.stop()
+                copy_logs(bench, sd, tid)
+        if st != 200 or body != want[name]:
+            problems.append(f"{name} on {port}: identify answered {st} {body}, expected {want[name]}")
+        if took >= 2.0:
+            problems.append(f"{name}: identify took {took:.2f} s (a WCB answers ?WDP,DUMP in ~0.2 s)")
+        time.sleep(3.0)                       # a boot's first announce goes ~1.5 s after its ETM block
+        edges = _boot_edges(wdev, mark, num)
+        if edges:
+            problems.append(f"{witness} heard WCB{num} boot {len(edges)} time(s) while Intellex asked {name}")
+        bench.note(f"{tid}: {name} answered in {took:.2f} s as {body.get('alias')!r} #{body.get('id')}"
+                   if isinstance(body, dict) else f"{tid}: {name}: {body!r}")
+    assert not problems, "; ".join(problems)
+
+
 @test("intellex.host_cli_serial_w1", "host.py --serial <W1's port>: the target is attached and identified before the "
       "host serves - its first /_api/status is attached, role wcb with W1's number, and the 'attached' and identify "
       "lines come before 'serving' - and W1 was never reset (IX re-scan host.main.cli)", needs=["wcb1"])

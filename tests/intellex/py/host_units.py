@@ -157,7 +157,8 @@ def _fake_pyserial(reply=b"", fail_open=None):
 
 
 @case("POST /_api/identify: no port is 400; the port the host holds answers attached without a probe; another port "
-      "is probed - a direct PONG, a busy port, a silent one, one outside INTELLEX_SERIAL_ALLOW never opened",
+      "is probed - a direct PONG, a busy port, a silent one, one outside INTELLEX_SERIAL_ALLOW never opened; a WCB or a "
+      "relay that names itself is ok with its kind, alias, number and firmware",
       group="identify_route")
 def identify_route(ctx):
     import discover
@@ -193,6 +194,19 @@ def identify_route(ctx):
         code, reply = s.req("POST", "/_api/identify", {"port": "COMOTHER"})
         if probed != ["COMOTHER"] or reply != {"ok": True, "version": "v0.0.0_probed", "busy": False}:
             problems.append(f"identify of another port while attached: probed {probed}, answered {reply}")
+        # A WCB or a relay behind a bridge chip names itself (discover.identify_serial): ok, with its kind, alias,
+        # WCB number and firmware for the chooser's label. A NaviCore's answer above keeps the shape it always had.
+        for res, want in (
+                ({"version": None, "busy": False, "kind": "wcb", "alias": "Dome", "id": 2, "fw": "7.1.2_hil"},
+                 {"ok": True, "version": None, "busy": False, "kind": "wcb", "alias": "Dome", "id": 2,
+                  "fw": "7.1.2_hil"}),
+                ({"version": None, "busy": False, "kind": "relay", "alias": None, "id": 19, "fw": None},
+                 {"ok": True, "version": None, "busy": False, "kind": "relay", "alias": None, "id": 19, "fw": None}),
+                ({"version": None, "busy": False}, {"ok": False, "version": None, "busy": False})):
+            discover.identify_serial = lambda port, *a, _r=res, **k: dict(_r)
+            code, reply = s.req("POST", "/_api/identify", {"port": "COMOTHER"})
+            if code != 200 or reply != want:
+                problems.append(f"identify answering {res}: {code} {reply}, expected {want}")
         discover.identify_serial = real_identify
 
         # The real probe, through the route, on a fake pyserial.

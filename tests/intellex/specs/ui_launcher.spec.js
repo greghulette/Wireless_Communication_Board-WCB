@@ -22,7 +22,9 @@ const PORTS = [
 ];
 const IDENTIFY = { COM91: { ok: true, version: 'v9.9.9_HILNC', busy: false },
                    COM92: { ok: false, version: null, busy: true },
-                   COM93: { ok: false, version: null, busy: false } };
+                   COM93: { ok: false, version: null, busy: false },
+                   COM94: { ok: true, version: null, busy: false, kind: 'wcb', alias: 'Body WCB', id: 1,
+                            fw: '7.1.2_HIL' } };
 const cand = (o) => Object.assign({ via: '192.168.4.2', routable: true, reachable: true, kind: 'unknown',
   isNaviCore: false, isRelay: false, isWcb: false, isMesh: false, version: null, relayId: null, alias: null, peers: [],
   hint: '' }, o);
@@ -58,18 +60,21 @@ test('intellex.ui_launcher the chooser with fixture ports and droids', async ({ 
   await page.setViewportSize({ width: 1280, height: 1000 });
   const calls = await open(page, context, rec);
 
-  // ── the serial list: what the descriptor proves, the skips, identify for native USB only ──────────────────
+  // ── the serial list: what the descriptor proves, the skips, identify for native USB and WCB bridges ─────────
+  // COM95 is a CP210x with no serial number - a classic CP2102, as on a Kyber, which resets when opened - so it is
+  // never asked; COM94's CH9102F is a WCB's bridge and the WCB names itself.
   await expect.poll(async () => (await rows(page, 'serial')).map(r => r.sub), { timeout: 10_000,
-    message: 'the serial rows after identify' }).toEqual(['NaviCore v9.9.9_HILNC',
+    message: 'the serial rows after identify' }).toEqual(['v9.9.9_HILNC',
     'Espressif native USB — in use by another program', 'Espressif native USB — did not answer as a NaviCore',
-    'CH9102 bridge', 'CP210x bridge']);
+    '#1 · 7.1.2_HIL', 'CP210x bridge']);
   const serial = await rows(page, 'serial');
-  expect(serial.map(r => r.title), 'serial rows (the Bluetooth and /dev/tty.* ports skipped)')
-    .toEqual(['COM91', 'COM92', 'COM93', 'COM94', 'COM95']);
-  expect(serial.map(r => r.up), 'only the port that answered as a NaviCore is lit').toEqual([true, false, false, false,
-                                                                                            false]);
+  expect(serial.map(r => r.title), 'serial rows (the Bluetooth and /dev/tty.* ports skipped; a board that names '
+    + 'itself is titled by its name)').toEqual(['NaviCore on COM91', 'COM92', 'COM93', 'Body WCB on COM94', 'COM95']);
+  expect(serial.map(r => r.up), 'only the ports that named themselves are lit').toEqual([true, false, false, true,
+                                                                                        false]);
   expect(calls.filter(c => c.name === 'identify').map(c => c.body.port).sort(),
-    'identify asked of the Espressif native-USB ports only').toEqual(['COM91', 'COM92', 'COM93']);
+    'identify asked of the Espressif native-USB ports and the WCB bridge only').toEqual(['COM91', 'COM92', 'COM93',
+                                                                                         'COM94']);
 
   // ── the WiFi list: what each droid is, and what is behind a doorway ────────────────────────────────────────
   await expect.poll(async () => (await rows(page, 'wifi')).length, { timeout: 10_000 }).toBe(3);
@@ -389,6 +394,105 @@ test('intellex.ui_launcher_identify_states identify\'s other answers upgrade the
     + 'identify request failed' }).toBe('Espressif native USB');
   expect((await rows(page, 'serial')).map((r) => r.up), 'only the attached port is lit')
     .toEqual([true, false, false, false, false, false]);
+  expect(rec.errors, 'page errors').toEqual([]);
+});
+
+// The Mac bench's own port list (2026-12-30), the case the chooser got wrong: every CP210x listed twice (the Silicon
+// Labs driver's cu.SLAB_USBtoUART<n> beside Apple's cu.usbserial-<x>), paired Bluetooth devices listed as USB and the
+// first of them auto-selected, the WCBs never asked. Now: one row per board (same serial AND location), the vendor
+// driver's node kept; a macOS cu.* with no USB descriptor skipped; NaviCore's chip, then the WCBs' bridges, first;
+// each WCB named by its self row; the Kyber (a classic CP2102 at serial 0001) never asked. The auto-selection moves to
+// the first board that names itself, once, and never off a row someone clicked - not even across a Rescan.
+test('intellex.ui_launcher_mac_bench one row per board, the WCBs named, the Kyber never asked', async ({ page, context, rec }) => {
+  page.setDefaultTimeout(15_000);
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  const usb = (path, vid, pid, sn, location, description) => ({ path, vid, pid, serial_number: sn, location,
+    description: description || (vid === 0x10C4 ? 'CP2102N USB to UART Bridge Controller' : 'USB Single Serial') });
+  const bt = (path) => ({ path, description: 'n/a', vid: null, pid: null, serial_number: '', location: '' });
+  const ports = [
+    bt('/dev/cu.BLTH'), bt('/dev/cu.Bluetooth-Incoming-Port'), bt('/dev/cu.SoundcoreLifeP3'), bt('/dev/cu.T20'),
+    usb('/dev/cu.SLAB_USBtoUART17', 0x10C4, 0xEA60, '0031e8df361bef11863716764909ffd0', '20-4.1.4.1.4'),
+    usb('/dev/cu.usbserial-14414140', 0x10C4, 0xEA60, '0031e8df361bef11863716764909ffd0', '20-4.1.4.1.4'),
+    usb('/dev/cu.usbserial-1441430', 0x10C4, 0xEA60, '38ab82d51c1bef11901811764909ffd0', '20-4.1.4.3'),
+    usb('/dev/cu.SLAB_USBtoUART15', 0x10C4, 0xEA60, '38ab82d51c1bef11901811764909ffd0', '20-4.1.4.3'),
+    usb('/dev/cu.usbserial-0001', 0x10C4, 0xEA60, '0001', '20-4.3.4', 'CP2102 USB to UART Bridge Controller'),
+    usb('/dev/cu.SLAB_USBtoUART', 0x10C4, 0xEA60, '0001', '20-4.3.4', 'CP2102 USB to UART Bridge Controller'),
+    usb('/dev/cu.usbmodem5B7B0602571', 0x1A86, 0x55D3, '5B7B060257', '20-4.3.1.1'),
+    usb('/dev/cu.usbmodem14431201', 0x303A, 0x1001, 'E0:72:A1:D6:FF:90', '20-4.3.1.2', 'USB JTAG/serial debug unit'),
+    usb('/dev/cu.usbmodem14431301', 0x303A, 0x1001, 'E0:72:A1:F4:5B:1C', '20-4.3.1.3', 'USB JTAG/serial debug unit'),
+    usb('/dev/cu.usbserial-52D20606051', 0x1A86, 0x55D4, '52D2060605', '20-4.3.3'),
+  ];
+  const answers = {
+    '/dev/cu.usbmodem14431201': { ok: true, version: 'v0.2.0_HILNC', busy: false },
+    '/dev/cu.SLAB_USBtoUART17': { ok: true, version: null, busy: false, kind: 'wcb', alias: 'Dome', id: 2,
+                                  fw: '7.1.2_HIL' },
+    '/dev/cu.usbmodem5B7B0602571': { ok: true, version: null, busy: false, kind: 'wcb', alias: 'Domeplate', id: 3,
+                                     fw: '7.1.2_HIL' },
+    '/dev/cu.usbserial-52D20606051': { ok: true, version: null, busy: false, kind: 'relay', alias: null, id: 19,
+                                       fw: '1.4.0_HIL' },
+  };
+  // Every answer waits for its port's gate, so the test says which board answers when; open from the start on the
+  // Rescan (`instant`).
+  const gates = {}, open = {};
+  for (const p of ports) gates[p.path] = new Promise((r) => { open[p.path] = r; });
+  let instant = false;
+  await context.route(/\/_api\/ports(\?|$)/, (r) => r.fulfill({ json: { ports } }));
+  const calls = await hostGuard(context, rec, {
+    discover: (route) => route.fulfill({ json: { candidates: [] } }),
+    identify: async (route, req) => {
+      const port = req.postDataJSON().port;
+      if (!instant) await gates[port];
+      return route.fulfill({ json: answers[port] || { ok: false, version: null, busy: false } });
+    },
+  });
+  await page.goto('/_launcher', { waitUntil: 'load' });
+  await expect.poll(async () => (await rows(page, 'serial')).length, { timeout: 10_000 }).toBe(7);
+  expect((await rows(page, 'serial')).map((r) => r.title), 'one row per board, Bluetooth skipped, NaviCore\'s chip '
+    + 'then the WCB bridges first, the vendor driver\'s node kept').toEqual([
+    '/dev/cu.usbmodem14431201', '/dev/cu.usbmodem14431301', '/dev/cu.SLAB_USBtoUART17', '/dev/cu.SLAB_USBtoUART15',
+    '/dev/cu.usbmodem5B7B0602571', '/dev/cu.usbserial-52D20606051', '/dev/cu.SLAB_USBtoUART']);
+  await expect.poll(() => calls.filter((c) => c.name === 'identify').length, { timeout: 10_000 }).toBe(6);
+  expect(calls.filter((c) => c.name === 'identify').map((c) => c.body.port).sort(), 'identify asked of NaviCore\'s '
+    + 'chip and the WCB bridges - never the Kyber, never a twin').toEqual(['/dev/cu.SLAB_USBtoUART15',
+    '/dev/cu.SLAB_USBtoUART17', '/dev/cu.usbmodem14431201', '/dev/cu.usbmodem14431301',
+    '/dev/cu.usbmodem5B7B0602571', '/dev/cu.usbserial-52D20606051']);
+  await expect.poll(() => text(page, '#selTitle'), { timeout: 10_000, message: 'auto-select with nothing answered yet' })
+    .toBe('/dev/cu.usbmodem14431201');
+  expect(await text(page, '#selSub')).toBe('Espressif native USB — asking…');
+
+  // The first board to name itself takes the auto-selection; the next does not take it again.
+  open['/dev/cu.usbmodem14431301']();
+  await expect.poll(async () => (await rows(page, 'serial'))[1].sub, { timeout: 10_000 })
+    .toBe('Espressif native USB — did not answer as a NaviCore');
+  expect(await text(page, '#selTitle'), 'a port that did not answer took the selection')
+    .toBe('/dev/cu.usbmodem14431201');
+  open['/dev/cu.SLAB_USBtoUART17']();
+  await expect.poll(() => text(page, '#selTitle'), { timeout: 10_000, message: 'the auto-selection did not move to '
+    + 'the first board that named itself' }).toBe('Dome on /dev/cu.SLAB_USBtoUART17');
+  expect(await text(page, '#selSub')).toBe('WCB #2 · 7.1.2_HIL');
+  for (const p of ports) open[p.path]();
+  await expect.poll(async () => (await rows(page, 'serial')).map((r) => [r.title, r.sub, r.up]), { timeout: 10_000 })
+    .toEqual([
+      ['NaviCore on /dev/cu.usbmodem14431201', 'v0.2.0_HILNC', true],
+      ['/dev/cu.usbmodem14431301', 'Espressif native USB — did not answer as a NaviCore', false],
+      ['Dome on /dev/cu.SLAB_USBtoUART17', 'WCB #2 · 7.1.2_HIL', true],
+      ['/dev/cu.SLAB_USBtoUART15', 'CP210x bridge — did not answer as a WCB', false],
+      ['Domeplate on /dev/cu.usbmodem5B7B0602571', 'WCB #3 · 7.1.2_HIL', true],
+      ['Mgmt relay on /dev/cu.usbserial-52D20606051', 'a management relay · WCB #19 · 1.4.0_HIL', true],
+      ['/dev/cu.SLAB_USBtoUART', 'CP210x bridge', false]]);
+  expect(await text(page, '#selTitle'), 'a second board that named itself moved the selection again')
+    .toBe('Dome on /dev/cu.SLAB_USBtoUART17');
+
+  // A row someone clicked is theirs: a Rescan in which NaviCore answers first does not move it.
+  await page.locator('#serial .row', { hasText: '/dev/cu.SLAB_USBtoUART15' }).click();
+  instant = true;
+  const n = calls.filter((c) => c.name === 'identify').length;
+  await page.click('#rescan');
+  await expect.poll(() => calls.filter((c) => c.name === 'identify').length, { timeout: 10_000 }).toBe(n + 6);
+  await expect.poll(async () => (await rows(page, 'serial'))[0].title, { timeout: 10_000 })
+    .toBe('NaviCore on /dev/cu.usbmodem14431201');
+  await page.waitForTimeout(500);
+  expect(await text(page, '#selTitle'), 'a Rescan moved the row the user clicked').toBe('/dev/cu.SLAB_USBtoUART15');
   expect(rec.errors, 'page errors').toEqual([]);
 });
 
