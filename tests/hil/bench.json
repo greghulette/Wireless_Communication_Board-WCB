@@ -39,24 +39,24 @@
       "note": "HW 3.2 (ESP32-S3, 16 MB), CH343. Status LED on GPIO48: set ?LED,PIN,48 once (saved in NVS) - the firmware default for HW 3.1/3.2 is 38 (wcb_pin_map.cpp), where this board has no LED"
     },
     "probe3": {
-      "port": "COM16",
-      "kind": "probe",
-      "note": "V2.4 board on NaviCore's own pins (D-NC37), formerly the MgmtRelay (WCB19) (probe1 until 2026-10-08); wcb_probe 8 (since 2026-10-09). Renamed by role 2026-10-08 after the bench rebuild (names follow the wiring the tests assume).",
-      "mac": "0C:8B:95:B4:01:00"
-    },
-    "probe4": {
       "port": "/dev/cu.SLAB_USBtoUART18",
       "kind": "probe",
-      "note": "V2.4 board on WCB3's ports, formerly a WCB 6.2.0 (probe3 until 2026-10-08); wcb_probe 8 (since 2026-10-09). Renamed by role 2026-10-08 after the bench rebuild (names follow the wiring the tests assume).",
+      "note": "V2.4 board on WCB3's ports, formerly a WCB 6.2.0 (probe3 until 2026-10-08, probe4 from then to 2026-12-30); wcb_probe 8 (since 2026-10-09). Named by role: probe N is on WCB N's ports, probe 4 on NaviCore's (2026-12-30, Greg).",
       "mac": "0C:8B:95:B4:02:04"
+    },
+    "probe4": {
+      "port": "COM16",
+      "kind": "probe",
+      "note": "V2.4 board on NaviCore's own pins (D-NC37), formerly the MgmtRelay (WCB19) (probe1 until 2026-10-08, probe3 from then to 2026-12-30); wcb_probe 8 (since 2026-10-09). Named by role: probe N is on WCB N's ports, probe 4 on NaviCore's (2026-12-30, Greg).",
+      "mac": "0C:8B:95:B4:01:00"
     }
   },
   "mesh_only_wcbs": [],
   "wiring_plan": {
     "1": "probe1",
     "2": "probe2",
-    "3": "probe4",
-    "navicore": "probe3"
+    "3": "probe3",
+    "navicore": "probe4"
   },
   "taps": [
     {
@@ -72,7 +72,7 @@
     {
       "wcb": 3,
       "port": "S5",
-      "why": "The Kyber's MarcDuino TX into W3 S5 (9600), tapped on probe 4 header S5 since 2026-10-09: the probe only listens to what the Kyber sends."
+      "why": "The Kyber's MarcDuino TX into W3 S5 (9600), tapped on probe 3 header S5 since 2026-10-09 (named probe 4 until 2026-12-30): the probe only listens to what the Kyber sends."
     }
   ],
   "port_stimulus": {
@@ -153,7 +153,12 @@
     "chsync"
   ],
   "camera": {
-    "w3_led": [0.3477, 0.2389, 0.3945, 0.3222],
+    "w3_led": [
+      0.3477,
+      0.2389,
+      0.3945,
+      0.3222
+    ],
     "note": "Fallback only: led.pin_moves_camera finds W3's LED itself each run by blinking it with ?IDENTIFY (hil/benchcam.py find_blinking_led), because the camera mount drifts. This is where that found it on 2026-12-24 after the camera was re-aimed: (475, 202) of the LifeCam's raw 1280x720 frame."
   },
   "navicore_repo": "C:/Users/ghulette/.claude-worktrees/NaviCore/hil-week",
@@ -230,7 +235,7 @@
       "label": "Kyber Maestro port to WCB3 S2",
       "tag": "115200 8N1",
       "signal": "Pololu Maestro protocol, 115200 8N1 (Kyber Expert > Maestro must be 115200). The Kyber's TX is 5 V; WCB3's pins are 3.3 V (run direct on this bench; a BSS138 shifter or 1k/2k divider is the conservative option).",
-      "how": "ONE wire: Kyber Maestro TX to WCB3 S2 RX (GPIO7, pad 4). No return line - WCB3 S2's TX (GPIO6) goes only to probe 4's listen-only tap, so the Kyber's script-status queries go unanswered and fail open - and no ground of its own: the Kyber's one ground to WCB3 is the MarcDuino link's GND (Greg, 2026-12-20). On WCB3: ?KYBER,LOCAL (broadcast mode, which takes S2 and sets it to 115200 with its broadcasts off), then ?reboot - the command does not reboot. Set 2026-10-05. Probe 4 header S2 taps WCB3 S2's TX line (listen only).",
+      "how": "ONE wire: Kyber Maestro TX to WCB3 S2 RX (GPIO7, pad 4). No return line - WCB3 S2's TX (GPIO6) goes only to probe 3's listen-only tap, so the Kyber's script-status queries go unanswered and fail open - and no ground of its own: the Kyber's one ground to WCB3 is the MarcDuino link's GND (Greg, 2026-12-20). On WCB3: ?KYBER,LOCAL (broadcast mode, which takes S2 and sets it to 115200 with its broadcasts off), then ?reboot - the command does not reboot. Set 2026-10-05. Probe 4 header S2 taps WCB3 S2's TX line (listen only).",
       "check": "On WCB3's console: ?KYBER,LIST shows Kyber local on S2; ?DEBUG,KYBER,ON dumps every bridged frame - press a Kyber Maestro button (CH7 176 = Maestro 1-1) and a frame must print. None: the wire on WCB3 S2's TX pad (3) instead of RX (4), the MarcDuino link's GND (the Kyber's only ground to WCB3), the Kyber's Maestro baud, WCB3 not rebooted after ?KYBER,LOCAL. Frames print but no servo moves: W1/W2 must be in Maestro-remote mode (?MAESTRO,REMOTE) and Maestro 2 wired (its own connection).",
       "proof": [
         "kyber.device_pad_maestro"
@@ -270,7 +275,7 @@
       "kind": "serial",
       "label": "NaviCore Maestro bus to the dome's Maestro 1",
       "tag": "57600 8N1",
-      "signal": "Pololu Maestro protocol on NaviCore's Serial2, GET_CONFIG auxBaud.maestro (57600 on this bench). Probe 3 header S5 taps NaviCore's TX on it once wired (N20MAE).",
+      "signal": "Pololu Maestro protocol on NaviCore's Serial2, GET_CONFIG auxBaud.maestro (57600 on this bench). Probe 4 header S5 taps NaviCore's TX on it (N20MAE).",
       "how": "NaviCore J3 Maestro TX (GPIO6) to the Maestro's RX, the Maestro's TX to NaviCore's Maestro RX (GPIO7, optional: only replies), GND to GND. J3 runs GND, 5V, RX, TX.",
       "check": "NaviCore ?MAE,GET,<slot>,0 must answer (navicore.bench_health). No answer: the Maestro's TX to GPIO7, the baud (auxBaud.maestro against the Maestro's own), power. Moves but no readback: only the reply line (GPIO7) is missing.",
       "proof": [

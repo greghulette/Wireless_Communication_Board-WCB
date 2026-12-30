@@ -444,7 +444,7 @@ def missing(bench, t):
                     for a in alts if a in devices]
             nav = [a for a in alts if a.startswith("N")]
             if nav and not held:
-                held = ["NaviCore's own pin: probe 3, wired as docs/hil_plan/NAVICORE.md D-NC37 has it, then --discover"]
+                held = ["NaviCore's own pin: probe 4, wired as docs/hil_plan/NAVICORE.md D-NC37 has it, then --discover"]
             miss.append(f"a probe wire on {key}" + (f" ({'; '.join(held)})" if held else ""))
     for key in drives_of(bench, t):
         if bench.links.device_only(*parse_key(key)):

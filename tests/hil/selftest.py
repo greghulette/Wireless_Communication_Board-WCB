@@ -2414,7 +2414,7 @@ GATED = {
                                                                "path and restarts it; SBUS OUT stops for about a "
                                                                "minute"),
     # NC-WP14 (suites/s51_navicore_wire.py), 2026-10-05: tx_interleave also needs navicore_aux_tx, checked in its body
-    **{f"ncwire.{n}": ("navicore_wire", "needs probe 3 wired to NaviCore's own pins as docs/hil_plan/NAVICORE.md D-NC37 "
+    **{f"ncwire.{n}": ("navicore_wire", "needs probe 4 wired to NaviCore's own pins as docs/hil_plan/NAVICORE.md D-NC37 "
                                         "has it")
        for n in ("aux_bytes", "soft_tx_integrity", "s3_console_quiet", "tx_interleave", "rx_monitor_bcast_in",
                  "sbus_out_tee", "maestro_bus_tap", "maestro_bus_live_baud")},

@@ -1,4 +1,4 @@
-"""The real Kyber on WCB3 (docs/HIL_TESTING.md "WCB3, probe 4 and the Kyber"): a pad button pressed through the SBUS
+"""The real Kyber on WCB3 (docs/HIL_TESTING.md "WCB3, probe 3 and the Kyber"): a pad button pressed through the SBUS
 controller's output B, and what the Kyber sends for it followed end to end - out its MarcDuino port into W3 S5, a
 command line WCB3 runs, and out its Maestro port into W3 S2, which WCB3 (Kyber local) bridges to every Maestro_Remote
 board's Maestro port. These are the proofs of the three bench wires the s22 kyber.* tests, which stand a probe in for

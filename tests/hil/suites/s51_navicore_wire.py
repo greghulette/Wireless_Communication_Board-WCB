@@ -3,12 +3,12 @@ local Maestro bus, read - and S3-S5 also driven - by a third probe wired as D-NC
 
 Every test is opt-in navicore_wire (hil/optin.py) and names the wires it needs in links=[...]: N20S3, N20S4 and N20S5
 (the aux ports, duplex), N20SBO (SBUS OUT) and N20MAE (the Maestro bus), the last two listen-only taps (hil/links.py
-NcLink; docs/HIL_TESTING.md §2 "NaviCore's own pins"). So each one skips, saying why, until probe 3 is wired, run.py
+NcLink; docs/HIL_TESTING.md §2 "NaviCore's own pins"). So each one skips, saying why, until probe 4 is wired, run.py
 --discover has found those wires and the opt-in is ticked. Written 2026-10-05, before the probe was wired; first run
 on the bench that evening.
 
 Line numbers are NaviCore main 639e2e7 (with the D-NC fixes of 2026-10-05, NAVICORE.md §7.2), WcbCmd 0.9.1 and the stock
-EspSoftwareSerial 8.1.0 that NaviCore compiles from the Arduino-Code sketchbook. The first bench run with probe 3
+EspSoftwareSerial 8.1.0 that NaviCore compiles from the Arduino-Code sketchbook. The first bench run with NaviCore's probe (then named probe 3)
 (20261005-221308) found what the three (should) tests and rx_monitor_bcast_in predicted; NaviCore main fixed them on
 2026-10-06 (NAVICORE.md §7.2): S4/S5 transmit through RMT and receive at GPIO-ISR level 3 (2c698c6, D-NC24), a device
 write waits behind a paced line (50078c9), and the console stays off UART0 (b247a91). The descriptions below are the
@@ -375,7 +375,7 @@ def _fade_on_wire(bench, l, notes):
 
 @test("ncwire.soft_tx_integrity", "(should) NaviCore's soft-serial S4 and S5 transmit byte-exact under load: 200 "
       "95-character lines, 100 to each port through the paced transmitter while SBUS streams at full rate and W1 pings "
-      "NaviCore over the mesh, reach two hardware UARTs on probe 3 with no framing error and no wrong byte (D-NC24: "
+      "NaviCore over the mesh, reach two hardware UARTs on probe 4 with no framing error and no wrong byte (D-NC24: "
       "EspSoftwareSerial 8.1.0 bit-banged them with interrupts on; RMT since NaviCore 2c698c6)",
       needs=["navicore", "wcb1"], links=["N20S4", "N20S5"],
       opt_in="navicore_wire")

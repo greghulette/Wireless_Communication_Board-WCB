@@ -405,7 +405,7 @@ class LinkManager:
         link = self.nc_get(port)
         if link is None:
             from .runner import Skip
-            raise Skip(f"no wire on NaviCore's {port} ({nc_key(NAVICORE_ID, port)}): wire probe 3 as "
+            raise Skip(f"no wire on NaviCore's {port} ({nc_key(NAVICORE_ID, port)}): wire probe 4 as "
                        f"docs/hil_plan/NAVICORE.md D-NC37 has it, then run --discover")
         return link
 

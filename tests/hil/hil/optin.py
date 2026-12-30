@@ -142,7 +142,7 @@ OPT_INS = {
         "estimate_s": 30,
     },
     "navicore_wire": {
-        "title": "NaviCore's own pins (probe 3)",
+        "title": "NaviCore's own pins (probe 4)",
         "what": "The seven ncwire tests (suites/s51_navicore_wire.py; docs/hil_plan/NAVICORE.md NC-WP14). They need a third "
                 "V2.4 probe wired to NaviCore's own pins as D-NC37 has it - header S1 a listen-only tap on SBUS OUT, S2 "
                 "NaviCore's S3, S3 and S4 its S4 and S5, S5 a listen-only tap on its Maestro bus - and run.py "
@@ -151,7 +151,7 @@ OPT_INS = {
                 "move nothing) and type lines into S3-S5; one saves serialBcast in and out for a few seconds (inside "
                 "nc_guard). With navicore_aux_tx ticked too, two write HCR frames out S4; with navicore_reboot, one "
                 "restarts NaviCore.",
-        "why": "needs probe 3 wired to NaviCore's own pins as docs/hil_plan/NAVICORE.md D-NC37 has it",
+        "why": "needs probe 4 wired to NaviCore's own pins as docs/hil_plan/NAVICORE.md D-NC37 has it",
         "estimate_s": 25,
     },
     "navicore_fault": {

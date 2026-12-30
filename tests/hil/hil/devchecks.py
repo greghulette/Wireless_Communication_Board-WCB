@@ -44,7 +44,7 @@ def kyber_press(bench, button):
     """(action, bytes) for bench.json port_stimulus {"kyber_button": n} (hil/links.py stimulus): the action routes the
     SBUS controller to the Kyber, presses its pad button n and puts the route and the pad channel back; the bytes are
     that button's MarcDuino line (MDFn, its \\r expanded), which a listen-only tap on the Kyber's MarcDuino TX - W3 S5
-    on this bench, probe 4 header S5 since 2026-10-09 - hears byte for byte. Raises AssertionError when the Kyber
+    on this bench, probe 3 header S5 since 2026-10-09 - hears byte for byte. Raises AssertionError when the Kyber
     config has no such button."""
     from hil.runner import Skip
     from suites import s52_kyber_device as k
