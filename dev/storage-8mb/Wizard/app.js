@@ -131,7 +131,7 @@ let generalSettingsDirty = false; // true when general settings have been change
 // ─── UI Version ───────────────────────────────────────────────────
 // Auto-updated by the pre-commit git hook whenever any Wizard/ file is committed.
 // Format: DD.HH:MM.R.MON.YYYY (Eastern time) — compare footer on local vs hosted to spot stale copies.
-const UI_VERSION = '06.20:08.R.DEC.2026';
+const UI_VERSION = '30.13:44.R.DEC.2026';
 
 // ─── Wizard / Firmware Version ────────────────────────────────────
 let _wizardOpen      = false;        // suppress mismatch modals while wizard is open
@@ -14546,7 +14546,7 @@ function _wdpAttr(s) {
 }
 
 // What the Wizard last read about each device in a ?WDP,DUMP (the mesh poll, the panel's Refresh), by number - the
-// queried board's own row (PEER=3) included: { capTags, live, client, at }. A WCB's capability tags say what its
+// queried board's own row (PEER=3) included: { capTags, live, client, alias, at }. A WCB's capability tags say what its
 // firmware takes (docs/WDP_DESIGN.md §3; _relayLongChunks); live says it was heard within the WDP TTL
 // (_renumberTaken). An entry is replaced by the next row that names its number, and kept while none does: a board
 // that drops out of a dump has not changed its firmware. A relay renumber drops the old number's entry and ignores the
@@ -14556,7 +14556,9 @@ function _noteMeshDump(nodes) {
   const at = Date.now();
   for (const nd of nodes || []) {
     if (!nd || nd.n < 1 || _rowLeftByRenumber(nd)) continue;   // the stale row a renumbered board left behind
-    _meshSeen.set(nd.n, { capTags: nd.capTags || '', live: !!nd.live, client: !!nd.client, at });
+    // alias: what the sequence builder matches a mesh CLIENT by - a device that is its own node, such as an Uppity
+    // Spinner, takes its commands by unicast to its number (seq-builder.js sbMeshDeviceDest).
+    _meshSeen.set(nd.n, { capTags: nd.capTags || '', live: !!nd.live, client: !!nd.client, alias: nd.alias || '', at });
   }
 }
 
