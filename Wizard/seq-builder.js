@@ -415,6 +415,8 @@ function sbMergeLibrary(lib, data, opts) {
       // place in a WCB sequence. deliver:'wcb' + dest.target: a mesh client that takes raw text by unicast (;W<n>,text).
       local: b.local || null,
       deliver: b.deliver || null,
+      // aliasMatch: the WDP alias the device advertises when it is a mesh node of its own (sbMeshDeviceDest).
+      aliasMatch: Array.isArray(b.aliasMatch) ? b.aliasMatch : null,
       dest: (b.dest && typeof b.dest === 'object') ? b.dest : null,
     };
     const i = lib.boards.findIndex(x => x.id === nb.id);
@@ -556,8 +558,10 @@ function sbLaneOf(cmd, ctx, dev) {
   const isText = !route.alias && body[0] !== ch.cmd && body[0] !== ch.func;
   if (dev && (route.port != null || isText)) {
     const w = on || ctx.self;
+    // ctx.clientName(n): the name of mesh client n, a device that is its own node - text sent to it goes to it alone.
+    const client = on && route.port == null && ctx.clientName ? ctx.clientName(on) : '';
     const where = route.port != null ? `${on ? bname(on) : 'This board'} · S${route.port}${route.port === 0 ? ' (USB)' : ''}`
-                : on ? `every port on ${bname(on)}` : 'every port (broadcast)';
+                : client ? client : on ? `every port on ${bname(on)}` : 'every port (broadcast)';
     const name = sbShortName(dev.name) || dev.id;
     return { key: `D:${dev.id}:${route.port != null ? `W${w}S${route.port}` : on ? 'W' + on : 'B'}`,
              label: `${name} · ${where}`, name, sub: where, fam: 'serial', board: String(dev.id).split(':')[0],
@@ -618,6 +622,7 @@ const app = {
   cfgs:   () => (typeof boardConfigs !== 'undefined' && boardConfigs) || {},
   conns:  () => (typeof boardConnections !== 'undefined' && boardConnections) || {},
   relays: () => (typeof remoteRelayForBoard !== 'undefined' && remoteRelayForBoard) || {},
+  mesh:   () => (typeof _meshSeen !== 'undefined' && _meshSeen) || new Map(),
   fn:     (name) => (typeof window[name] === 'function' ? window[name] : null),
 };
 const toast = (msg, type, ms) => { const f = app.fn('showToast'); if (f) f(msg, type, ms); else console.log(msg); };
@@ -822,6 +827,51 @@ function sbBoards(self) {
   seen.add(self);
   return [...seen].sort((a, b) => (a === self ? -1 : b === self ? 1 : a - b));
 }
+// The mesh's CLIENT devices the Wizard has read in a ?WDP,DUMP (app.js _meshSeen), live ones first: a device that is
+// a node of its own - an Uppity Spinner, a Leia projector - takes a device command by unicast to its number
+// (;W<n>,<text>), which the WCB running the sequence sends it over ESP-NOW. [{ n, alias, live }].
+function sbMeshClients() {
+  const out = [];
+  for (const [n, s] of app.mesh()) if (s && s.client && +n >= 1) out.push({ n: +n, alias: s.alias || '', live: !!s.live });
+  return out.sort((a, b) => (b.live - a.live) || (a.n - b.n));
+}
+const sbMeshClient = (n) => sbMeshClients().find(c => c.n === +n) || null;
+const sbClientName = (c) => `${c.alias || 'Mesh device'} (mesh device ${c.n})`;
+// The mesh client that IS this library board's device, by the alias it advertises: one of the device labels the board
+// is wired under (SB_DEVICE_LABELS - 'Uppity Spinner', 'Periscope' - or a custom board's labels) or a custom board's
+// aliasMatch, matched normalized. Its number, or 0. NaviCore's _cmdlibAliasDest makes the same match.
+function sbMeshDeviceDest(board) {
+  const want = [...(SB_DEVICE_LABELS[board.id] || board.labels || []), ...(board.aliasMatch || [])]
+    .map(sbNorm).filter(Boolean);
+  if (!want.length) return 0;
+  const hit = sbMeshClients().find(c => want.includes(sbNorm(c.alias)));
+  return hit ? hit.n : 0;
+}
+
+// ─── Where a device is, remembered ───────────────────────────────
+// The place someone picked for a device's commands, by library board, so its next command goes there without being
+// picked again (Greg, 2026-12-30). Shared with NaviCore's config tool (its _ncDeviceHome*): both are served from one
+// origin, so a device placed in either is placed in both. Only a place is kept - 'W<w>S<p>', a WCB's serial port, or
+// 'W<n>' for a mesh client, the device's own node - never a broadcast; NaviCore also keeps its own aux ports ('S3'),
+// which a WCB sequence cannot reach. Read back only while that place exists here.
+const SB_HOME_KEY = 'wcb_device_home_v1';
+function sbHomeValid(to) {
+  let m = /^W(\d+)S([0-5])$/.exec(to || '');
+  if (m) { const w = +m[1], s = app.mesh().get(w); return sbBoards(S.ctx.self).includes(w) || !!(s && !s.client); }
+  m = /^W(\d+)$/.exec(to || '');
+  return !!(m && sbMeshClient(+m[1]));
+}
+function sbHomeOf(board) {
+  const h = (sbReadStore(SB_HOME_KEY) || {})[board.id];
+  const to = h && typeof h.to === 'string' ? h.to : '';
+  return sbHomeValid(to) ? to : '';
+}
+function sbRememberHome(board, dest) {
+  if (!board || !sbHomeValid(dest)) return;
+  const all = sbReadStore(SB_HOME_KEY) || {};
+  all[board.id] = { to: dest, at: Date.now() };
+  try { localStorage.setItem(SB_HOME_KEY, JSON.stringify(all)); } catch (_) { /* not remembered */ }
+}
 function sbCtx(n) {
   const cfg = app.cfgs()[n] || {};
   return {
@@ -831,6 +881,7 @@ function sbCtx(n) {
     longSaveOk: !!(app.fn('boardTakesLongSave') && app.fn('boardTakesLongSave')(n)),
     boardName: sbBoardName,
     portLabel: sbPortLabel,
+    clientName: (w) => { const c = sbMeshClient(w); return c ? sbClientName(c) : ''; },
   };
 }
 function sbRowValue(n, row) {
@@ -1629,6 +1680,8 @@ function sbDestLabel(dest) {
   if (dest === 'auto') return 'the board that has the device';
   if (dest === 'bcast') return 'every port (broadcast)';
   const r = sbRouteFrom(dest);
+  const client = r.port == null && r.wcb !== S.ctx.self ? sbMeshClient(r.wcb) : null;
+  if (client) return sbClientName(client);
   const where = r.wcb === S.ctx.self ? 'this board' : sbBoardName(r.wcb);
   if (r.port == null) return where;
   const l = sbPortLabel(r.wcb, r.port);
@@ -1648,6 +1701,9 @@ function sbDestOptions(mode, cur) {
       // Serial 0 is the USB port: what DroidNet listens on (wcbmaestro.droidnet).
       opts.push({ v: `W${w}S0`, t: `${w === self ? 'This board' : sbBoardName(w)} · Serial 0 (USB)`, g: w === self ? 'This board' : sbBoardName(w) });
     }
+    // A device that is a mesh node of its own takes its text by unicast to that node.
+    const boards = sbBoards(self);
+    for (const c of sbMeshClients()) if (!boards.includes(c.n)) opts.push({ v: 'W' + c.n, t: sbClientName(c), g: 'Mesh devices' });
     opts.push({ v: 'bcast', t: 'Every port, every board (broadcast)', g: 'Broadcast' });
     for (const w of sbBoards(self)) if (w !== self) opts.push({ v: 'W' + w, t: `Every port on ${sbBoardName(w)}`, g: 'Broadcast' });
   } else {
@@ -1903,9 +1959,19 @@ function sbDefaults(L) {
 }
 // Where a new step from this board goes: 'auto' for a WCB verb; for a device string, the port a board has under the
 // device's label. _guessed marks a fallback the user should check.
+//   1. a port the command names itself (DroidNet's @A<name>: S0);
+//   2. where this device was put last time (sbHomeOf), while that place exists;
+//   3. the device on the mesh as a node of its own, by its alias (sbMeshDeviceDest): an Uppity Spinner -> ;W<n>,<text>;
+//   4. a custom board's fixed home (deliver:'wcb', dest.target);
+//   5. the port a board has under the device's label;
+//   6. else this board's Serial 1, marked guessed.
 function sbDefaultDest(L) {
   if (sbModeOf(L.board, L.cmd) !== 'device') return { dest: 'auto', guessed: false };
   if (L.cmd.defaultPort != null) return { dest: `W${S.ctx.self}S${L.cmd.defaultPort}`, guessed: false };   // e.g. DroidNet: S0
+  const kept = sbHomeOf(L.board);
+  if (kept) return { dest: kept, guessed: false };
+  const node = sbMeshDeviceDest(L.board);
+  if (node && node !== S.ctx.self) return { dest: 'W' + node, guessed: false };
   const home = L.board.dest && parseInt(L.board.dest.target, 10);
   if (L.board.deliver === 'wcb' && home > 0) return { dest: 'W' + home, guessed: false };
   const want = (SB_DEVICE_LABELS[L.board.id] || L.board.labels || []).map(sbNorm);
@@ -1968,7 +2034,7 @@ function sbRenderComposer() {
     </div>`;
   const prev = () => { $('sb-comp-prev').textContent = sbComposerCmd(); };
   sbWireFields($('sb-comp-fields'), L, c.values, prev);
-  $('sb-comp-dest').onchange = () => { c.dest = $('sb-comp-dest').value; c.guessed = false; $('sb-comp-dest-why').textContent = ''; prev(); };
+  $('sb-comp-dest').onchange = () => { c.dest = $('sb-comp-dest').value; c.guessed = false; c.picked = true; $('sb-comp-dest-why').textContent = ''; prev(); };
   $('sb-comp-back').onclick = () => { S.composer = null; sbRenderLib(); };
   $('sb-comp-cancel').onclick = () => { S.composer = null; sbRenderLib(); };
   $('sb-comp-add').onclick = () => sbComposerCommit(S.playhead);
@@ -1996,6 +2062,8 @@ function sbComposerCommit(t) {
     ev._guessed = c.guessed;
     sbReencode(ev);
     if (!target) S.events.push(ev);
+    // A place picked for a device is where its next command goes (sbHomeOf).
+    if (c.picked && sbModeOf(L.board, L.cmd) === 'device') sbRememberHome(L.board, c.dest);
     S.sel = new Set([ev.id]);
     S.selMarker = null;
   });
@@ -2152,6 +2220,7 @@ function sbInspectEvent(box, ev) {
     $('sbi-dest').onchange = () => {
       sbEditTouch();
       ev.dest = $('sbi-dest').value; ev._guessed = false;
+      if (sbModeOf(L.board, L.cmd) === 'device') sbRememberHome(L.board, ev.dest);   // where its next command goes
       sbReencode(ev);
       sbRender();
     };

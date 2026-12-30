@@ -101,11 +101,26 @@ Each step has a **Send to**, from its command's mode (`sbModeOf`, NaviCore's `_c
   `;W<n>,<cmd>`. WLED commands find their WLED by id, so they stay on Auto.
 - **A device's own string** (FlthyHPs, PSI Pro, Magic Panels, raw HCR `<…>`, serial text). It goes out a serial port:
   `;S<p><text>` on this board, `;W<n>,;S<p><text>` on another. "Broadcast" writes it bare, which the board sends to every
-  port and the mesh, or `;W<n>,<text>` for every port on board n. A new step goes to the first port, on any loaded board,
-  whose label (or configured device) matches the device (`SB_DEVICE_LABELS`, a copy of NaviCore's
-  `NC_BOARD_DEVICE_LABELS`). A command can name its own port instead (`defaultPort`, §4). Failing both it goes to this
-  board's Serial 1, with a warning. Every board's Serial 0, its USB port, is offered too: `;S0<text>` prints the line
-  on USB (`processSerialMessage`, `WCB.ino:8207`).
+  port and the mesh, or `;W<n>,<text>` for every port on board n. A device that is a **mesh node of its own** (a WDP
+  client: an Uppity Spinner, a Leia projector) takes its text by unicast, `;W<n>,<text>`: Send to lists each client the
+  Wizard has read in a `?WDP,DUMP` under **Mesh devices**, and its lane is named for it. Every board's Serial 0, its USB
+  port, is offered too: `;S0<text>` prints the line on USB (`processSerialMessage`, `WCB.ino:8207`).
+
+  A new step goes to the first of (`sbDefaultDest`):
+  1. a port the command names itself (`defaultPort`, §4: DroidNet's `@A<name>` on S0);
+  2. **where that device was put last time** (`sbHomeOf`), while that place still exists - a loaded board's port, or a
+     client still in the mesh;
+  3. **the device on the mesh**: a client whose WDP alias is one of the board's device labels or a custom board's
+     `aliasMatch` (`sbMeshDeviceDest`; NaviCore's `_cmdlibAliasDest` makes the same match);
+  4. a custom board's fixed home (`deliver: "wcb"`, `dest.target`);
+  5. the first port, on any loaded board, whose label (or configured device) matches the device (`SB_DEVICE_LABELS`, a
+     copy of NaviCore's `NC_BOARD_DEVICE_LABELS`);
+  6. this board's Serial 1, with a warning.
+
+  **A picked place is remembered per device** (library board) when Send to is changed in the composer or the inspector,
+  in `localStorage` `wcb_device_home_v1` as `{ <board id>: { to, at } }`. Only a place is kept - `W<w>S<p>` or a
+  client's `W<n>`, never a broadcast. NaviCore's config tool reads and writes the same key (both are served from one
+  origin), so a device placed in either is placed in both; its own aux ports (`S3`-`S5`) are ignored here.
 
 The comma form `;W<n>,` is written for every board number because it is valid for 1-20; the one-digit form is valid
 only for 1-9 (`processWCBMessage`, `WCB.ino:8256`). Both forms are read. `;S<p>` strips one comma after the port digit
@@ -265,6 +280,7 @@ Newest first. One row per change that altered what this document describes.
 | 2026-12-06 | branch `storage-8mb` | §2: a malformed IF or `UNTIL` condition is an error (`sbCondProblem`, the firmware's parse in JavaScript); `seq_big_gen` is a reserved key. | The firmware now reads a condition's right side strictly - an integer or `true`/`false` - where `toInt()` had read `lift==1` and `lift=true` as `lift == 0` (Travis's review of the branch). |
 | 2026-12-06 | branch `storage-8mb` | §4: `cmdlib/wcb` (NaviCore's, copied byte for byte) offers the repeats in *WCB · Actions → Repeat*: *Repeat a sequence*, *…until a condition holds* (a stored-sequence picker, the interval and count as ranged fields, the condition as text), and the two stops. The STOP forms come before the start forms, and the UNTIL form before the plain one, so a first-match decoder names them right. | Greg: build `;R` into the builder's picker, not only **+ Custom**. Its home is NaviCore's library, so NaviCore's action editor gets it too. |
 | 2026-12-06 | branch `storage-8mb` | §2, §5: a repeat (`;R`) is a step in the Sequences lane (`sbLaneOf`), read by `sbRepeatOf`; `sbAnalyze` flags what the board refuses when it starts one, a repeat of a missing sequence, and one of a timed sequence. The command library is unchanged: it is NaviCore's, byte for byte. | The firmware's new `;R` (docs/SEQUENCE_INVENTORY.md §3e). Without this it drew in "Other commands" with no checks. |
+| 2026-12-30 | (this commit) | §3: a device that is a mesh node of its own is a Send to choice (Mesh devices) and a new step's default when its alias matches; the place picked for a device is remembered, shared with NaviCore's tool | Greg: "there is now an uppity spinner that is part of the wcb mesh. I want to autoroute to that when i select a uppity command"; "remembering a location for a device after I choose it the first time" |
 | 2026-11-05 | (this commit) | Zoom out goes until the view spans 30 minutes or the whole sequence, whichever is longer (`sbPpsMin`), in place of a fixed 10 px/s; ruler steps to 12 h, `h:mm:ss` labels | Greg: zoom out "looks like its capped at 3:30 ... the timer can support much longer" |
 | 2026-10-25 | `88e0531` | §5 and §7: NaviCore's action timeline (button taps, switch positions) uses this palette and these home slots, held equal by a unit test | Greg: "i kind of like that [the timeline] and want to implement it on the navicore as well" |
 | 2026-10-21 | `f733e1a` | A step's box stands apart from its dot, `SB_EV_GAP` (10 px) to the right; the dot alone sits at the time | Greg: "move the text off to the right slightly of the dot. not connected" |

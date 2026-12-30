@@ -354,6 +354,19 @@ test('lanes: a device string the library knows gets its device\'s lane, so two d
   assert.strictEqual(SB.sbLaneOf(';S1F001', ctx).key, 'S:1:1');   // no device known: the port's lane
 });
 
+test('lanes: text for a mesh client is that device\'s own lane, named by the client, not "every port on" a board', () => {
+  const clients = { 12: 'Uppity Spinner (mesh device 12)' };
+  const ctx = { chars: {}, self: 1, boardName: (w) => 'WCB ' + w, portLabel: () => '', clientName: (w) => clients[w] || '' };
+  const dev = { id: 'r2uppityspinner-alt', name: 'R2 Uppity Spinner ALT (Periscope)' };
+  const up = SB.sbLaneOf(';W12,:PP100', ctx, dev);
+  assert.deepStrictEqual([up.key, up.sub], ['D:r2uppityspinner-alt:W12', 'Uppity Spinner (mesh device 12)']);
+  // A number that is a WCB, not a client: its every port, as before; and without clientName at all.
+  assert.strictEqual(SB.sbLaneOf(';W2,:PP100', ctx, dev).sub, 'every port on WCB 2');
+  assert.strictEqual(SB.sbLaneOf(';W12,:PP100', { chars: {}, self: 1 }, dev).sub, 'every port on WCB 12');
+  const d = decode(';W12,:PP100');
+  assert.deepStrictEqual([d.board, d.cmd, d.route], ['r2uppityspinner-alt', 'uppity.lifter.seek', { wcb: 12, port: null, alias: false }]);
+});
+
 test('library: DroidNet\'s Maestro trigger is @A<name> out Serial 0 (USB)', () => {
   const d = decode(';S0@AMonsterMash');
   assert.deepStrictEqual([d.board, d.cmd, d.values, d.route], ['wcb-maestro', 'wcbmaestro.droidnet', { name: 'MonsterMash' }, { wcb: 0, port: 0, alias: false }]);

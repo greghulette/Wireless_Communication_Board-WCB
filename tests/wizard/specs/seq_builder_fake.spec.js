@@ -7,7 +7,7 @@
 // Nothing here is a real credential: the mesh password is lib/fake.js's dummy.
 const path = require('node:path');
 const { test, expect } = require('../lib/fixtures');
-const { board, pullFake, push } = require('../lib/fake');
+const { board, pullFake, push, wdpDump, feedWdpDump } = require('../lib/fake');
 const { setup } = require('../lib/rescan');
 
 const SHOTS = process.env.SB_SHOTS || '';
@@ -376,3 +376,71 @@ test('wizard.seq_builder_zoom zoom goes out until the view spans 30 minutes, or 
   await expect(page.locator('#sb-ruler')).toContainText('1:00:00');
   await shot(page, '12-zoomed-out');
 });
+
+test('wizard.seq_builder_mesh_device a device command goes to that device on the mesh when it is a node of its own (an Uppity Spinner, by unicast), and to wherever it was last put: a picked place is remembered per device, beats the mesh, is shared with NaviCore\'s tool, and is dropped when that place is gone', async ({ page }) => {
+  await setup(page);
+  await pullFake(page, 1, W1);
+  // W1's mesh: the Uppity Spinner is client 12 - a device that is its own node, not wired to a port.
+  await feedWdpDump(page, wdpDump([{ n: 1, alias: 'Body', peer: 3 },
+                                   { n: 12, client: 1, alias: 'Uppity Spinner', hw: 0, hwrev: 'v4', tags: 'periscope &PERI', age: 3 }]));
+  await page.evaluate(() => localStorage.removeItem('wcb_device_home_v1'));
+  await page.click('button[onclick*="openNew(1)"]');
+  await page.evaluate(() => SeqBuilder.ready());
+  await expect(page.locator('#sb-lib .sb-libsec').first()).toBeVisible();
+  const pick = async (search, c) => {
+    await page.fill('#sb-lib-search', search);
+    await page.locator(`.sb-libitem[data-c="${c}"]`).click();
+  };
+
+  // 1. On the mesh: an Uppity command goes to client 12 by unicast, with no warning; "Mesh devices" offers it.
+  await pick('seek lifter to position', 'uppity.lifter.seek');
+  await expect(page.locator('#sb-comp-dest')).toHaveValue('W12');
+  await expect(page.locator('#sb-comp-prev')).toHaveText(';W12,:PP100');
+  await expect(page.locator('#sb-comp-dest-why')).toHaveText('');
+  expect(await page.locator('#sb-comp-dest optgroup[label="Mesh devices"] option').allTextContents())
+    .toEqual(['Uppity Spinner (mesh device 12)']);
+  await page.click('#sb-comp-add');
+  expect(await out(page)).toBe(';W12,:PP100');
+  await expect(page.locator('#sb-lanes > .sb-lane:not(.sb-ref):not(.sb-divider) .sb-ln-sub').first())
+    .toHaveText('Uppity Spinner (mesh device 12)');
+  // Taken as offered, nothing is remembered: the mesh decides again next time.
+  expect(await page.evaluate(() => localStorage.getItem('wcb_device_home_v1'))).toBeNull();
+
+  // 2. A device with no label and no node: guessed onto S1 with the warning; the place picked is remembered for it.
+  await pick('rotate to absolute', 'rad.rotate.abs');
+  await expect(page.locator('#sb-comp-dest')).toHaveValue('W1S1');
+  await expect(page.locator('#sb-comp-dest-why')).toContainText('No board has a port labelled for this device');
+  await page.selectOption('#sb-comp-dest', 'W1S4');
+  await page.click('#sb-comp-add');
+  await pick('home', 'rad.home');
+  await expect(page.locator('#sb-comp-dest')).toHaveValue('W1S4');
+  await expect(page.locator('#sb-comp-dest-why')).toHaveText('');
+  await page.click('#sb-comp-cancel');
+  // Dragged straight onto the timeline it goes there too.
+  await page.fill('#sb-lib-search', 'home');
+  const to = await at(page, 1000);
+  await page.locator('.sb-libitem[data-c="rad.home"]').dragTo(page.locator('#sb-tl'), {
+    targetPosition: { x: to.x - (await page.locator('#sb-tl').boundingBox()).x, y: 60 },
+  });
+  expect(await out(page)).toMatch(/;S4:DPH[^;]*$/);
+
+  // 3. Picked in the inspector, a place beats the mesh: the Uppity moved to a wire on S5 stays there.
+  await page.locator('.sb-ev', { hasText: /seek/i }).first().click();
+  await page.selectOption('#sbi-dest', 'W1S5');
+  await pick('return home', 'uppity.lifter.home');
+  await expect(page.locator('#sb-comp-dest')).toHaveValue('W1S5');
+  await page.click('#sb-comp-cancel');
+  expect(await page.evaluate(() => Object.fromEntries(Object.entries(JSON.parse(localStorage.getItem('wcb_device_home_v1')))
+    .map(([k, v]) => [k, v.to])))).toEqual({ 'roam-a-dome': 'W1S4', 'r2uppityspinner-alt': 'W1S5' });
+
+  // 4. A remembered place that is not there any more - a WCB this page does not know, or a client gone from the mesh -
+  //    is passed over: the mesh, then the label, decide as if nothing were remembered.
+  await page.evaluate(() => localStorage.setItem('wcb_device_home_v1', JSON.stringify({
+    'r2uppityspinner-alt': { to: 'W9S2', at: 1 }, 'flthy-hps': { to: 'W14', at: 1 } })));
+  await pick('return home', 'uppity.lifter.home');
+  await expect(page.locator('#sb-comp-dest')).toHaveValue('W12');
+  await page.click('#sb-comp-cancel');
+  await pick('leia', 'flthy.led.leia');
+  await expect(page.locator('#sb-comp-dest')).toHaveValue('W1S3');   // its labelled port
+});
+

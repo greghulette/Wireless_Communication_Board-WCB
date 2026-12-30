@@ -572,6 +572,7 @@ _SEQ_BUILDER = (
     ("seq_builder_droidnet", "DroidNet's Maestro trigger by name: @A<name> out this board's Serial 0 (USB), or another board's, in a lane of its own"),
     ("seq_builder_align", "Selected steps line up on the first, the last or the playhead, or spread evenly, in one undo; each step marks its firing time with a dot"),
     ("seq_builder_zoom", "Zoom goes out to 30 minutes, or to the whole of a longer sequence, and Fit shows all of it: the board limits each delay, not the sequence"),
+    ("seq_builder_mesh_device", "A device command goes to that device on the mesh when it is a node of its own (an Uppity Spinner, ;W<n>, by unicast), else where it was last put: a picked place is remembered per device, beats the mesh, and is passed over once gone (Greg, 2026-12-30)"),
 )
 for _key, _title in _SEQ_BUILDER:
     def _seq_builder(bench, _id=f"wizard.{_key}"):
