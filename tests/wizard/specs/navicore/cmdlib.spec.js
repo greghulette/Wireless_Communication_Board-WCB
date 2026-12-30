@@ -347,3 +347,72 @@ test.describe('the stored-sequence source', () => {
     T.expectNoPageErrors(page);
   });
 });
+
+// A device that is a mesh node of its own (the bench's Uppity Spinner, client 12) and the place a device was put,
+// remembered: _cmdlibMeshDeviceDest, _ncDeviceHomeOf / _cmdlibRememberRowDest in _cmdlibResolveAction's device branch
+// (Greg, 2026-12-30). The key is the WCB Wizard's sequence builder's too (seq-builder.js sbHomeOf).
+test.describe('a device on the mesh, and where a device was put', () => {
+  const ids12 = (map) => Array.from({ length: 12 }, (_, i) => map[i + 1] ?? 0);
+  test.use({ emuOptions: { config: BENCH, roster: {
+    online: ids12({ 1: 1, 2: 1, 12: 1 }), known: ids12({ 1: 1, 2: 1, 12: 1 }), clients: ids12({ 12: 1 }),
+    aliases: ids12({ 1: 'Body', 2: 'Dome', 12: 'Uppity Spinner' }).map((a) => a || '') } } });
+  const homes = (page) => page.evaluate(() => Object.fromEntries(
+    Object.entries(JSON.parse(localStorage.getItem('wcb_device_home_v1') || '{}')).map(([k, v]) => [k, v.to])));
+  async function pick(page, fid, text, board, cmd) {
+    await builder(page, fid).click();
+    await search(page, text);
+    await item(page, board, cmd).click();
+    await page.locator('#cmdlib-use').click();
+    await expect(modal(page)).not.toHaveClass(/open/);
+  }
+
+  test('nctool.cmdlib_mesh_device a device command goes to that device on the mesh when it is a node of its own (an Uppity Spinner, by unicast to its id), and to wherever it was last put: a Send to picked on a row is remembered per device, beats the mesh, is the key the Wizard\'s sequence builder shares, and is passed over once that place is gone', async ({ page, emu }) => {
+    await T.openTool(page);
+    await T.connectUsb(page, emu);
+    await page.clock.fastForward(3100);   // the WCB status poll brings the roster
+    await expect.poll(() => page.evaluate(() => [wcbAliases[11], !!wcbClients[11]])).toEqual(['Uppity Spinner', true]);
+    await openUnmappedButton(page);
+
+    // 1. On the mesh: an Uppity command is a unicast to client 12. Taken as offered, nothing is remembered.
+    await pick(page, 'fields-1-0', 'Seek Lifter to Position', 'r2uppityspinner-alt', 'uppity.lifter.seek');
+    expect(await rowAction(page, 'fields-1-0')).toMatchObject({ type: 'wcb_unicast', target: '12', cmd: ':PP100' });
+    await expect(page.locator('#fields-1-0-wcbsel')).toHaveValue('12');
+    expect(await homes(page)).toEqual({});
+
+    // 2. No label and no node: the first WCB's Serial 1. The port picked on the row is remembered, and the device's
+    //    next command goes there.
+    await page.locator('#tier-card-1 .btn-add-action').click();
+    await pick(page, 'fields-1-1', 'Rotate to Absolute', 'roam-a-dome', 'rad.rotate.abs');
+    expect((await rowAction(page, 'fields-1-1')).cmd).toMatch(/^;W1;S1:DPA/);
+    await expect(page.locator('#fields-1-1-wcbsel')).toHaveValue('1');
+    await page.locator('#fields-1-1-portsel').selectOption('4');
+    expect(await homes(page)).toEqual({ 'roam-a-dome': 'W1S4' });
+    await page.locator('#tier-card-1 .btn-add-action').click();
+    await pick(page, 'fields-1-2', 'Home', 'roam-a-dome', 'rad.home');
+    expect(await rowAction(page, 'fields-1-2')).toMatchObject({ type: 'wcb_broadcast', cmd: ';W1;S4:DPH' });
+
+    // 3. A place picked beats the mesh: an Uppity row moved to a wire on WCB 2 Serial 5 is where its next one goes.
+    await page.locator('#tier-card-1 .btn-add-action').click();
+    await pick(page, 'fields-1-3', 'Return Home', 'r2uppityspinner-alt', 'uppity.lifter.home');
+    expect(await rowAction(page, 'fields-1-3')).toMatchObject({ type: 'wcb_unicast', target: '12', cmd: ':PH' });
+    await page.locator('#fields-1-3-wcbsel').selectOption('2');
+    await page.locator('#fields-1-3-portsel').selectOption('5');
+    expect(await homes(page)).toEqual({ 'roam-a-dome': 'W1S4', 'r2uppityspinner-alt': 'W2S5' });
+    await page.locator('#tier-card-1 .btn-add-action').click();
+    await pick(page, 'fields-1-4', 'Seek Lifter to Position', 'r2uppityspinner-alt', 'uppity.lifter.seek');
+    expect(await rowAction(page, 'fields-1-4')).toMatchObject({ type: 'wcb_broadcast', cmd: ';W2;S5:PP100' });
+
+    // 4. The Wizard's way of writing a client ('W12') is read here; a place this controller does not know any more
+    //    (WCB 9) is passed over, and the mesh decides again.
+    await page.evaluate(() => localStorage.setItem('wcb_device_home_v1', JSON.stringify({
+      'r2uppityspinner-alt': { to: 'W9S2', at: 1 }, 'roam-a-dome': { to: 'W12', at: 1 } })));
+    await page.locator('#tier-card-1 .btn-add-action').click();
+    await pick(page, 'fields-1-5', 'Return Home', 'r2uppityspinner-alt', 'uppity.lifter.home');
+    expect(await rowAction(page, 'fields-1-5')).toMatchObject({ type: 'wcb_unicast', target: '12', cmd: ':PH' });
+    await page.locator('#tier-card-1 .btn-add-action').click();
+    await pick(page, 'fields-1-6', 'Home', 'roam-a-dome', 'rad.home');
+    expect(await rowAction(page, 'fields-1-6')).toMatchObject({ type: 'wcb_unicast', target: '12', cmd: ':DPH' });
+    T.expectNoPageErrors(page);
+  });
+});
+
