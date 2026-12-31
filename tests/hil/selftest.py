@@ -5798,6 +5798,7 @@ class FakeNaviBoard:
         self.heard, self.learned, self.adverts = {1, 2}, {2}, {1: 9, 2: 9}
         self.debug, self.monitor, self.calib = 0, False, False
         self.quirks, self.received, self.w1_received = set(), [], []
+        self.w1_clients = {}            # W1's learned mesh clients {board: alias}, rows of W1's ?WDP,DUMP
 
     @classmethod
     def factory(cls):
@@ -5947,6 +5948,12 @@ class FakeNaviBoard:
                 if self.adverts[w] >= 2 and w > self.quantity:
                     self.learned.add(w)
             return ["[WDP] polled: advertised + solicited the mesh"]
+        if text == "?WDP,DUMP":
+            return (["[WDP:N=1,CLIENT=0,ALIAS=Body,HW=1,HWREV=,FW=7.2.1_TEST,CAP=00D0,CTRL=20,CAPTAGS=,MAESTRO=1,AGE=0,"
+                     "SEEN=1,PEER=3]"]
+                    + [f"[WDP:N={n},CLIENT=1,ALIAS={a},HW=0,HWREV=v4,FW=4.0.0,CAP=0000,CTRL=0,CAPTAGS=,MAESTRO=-,AGE=9,"
+                       f"SEEN=1,PEER=2]" for n, a in sorted(self.w1_clients.items())]
+                    + ["[WDPCFG:EN=1,AUTOJOIN=1,PEERS=3]", f"[WDP:END,count={len(self.w1_clients)}]"])
         m = _re.match(r';W20,\{"type":"SET_MODE","mode":(\d)\}$', text)
         if m:
             self.mode = int(m.group(1))
@@ -6120,6 +6127,23 @@ def t_nc_guard_state(tmp):
             board.heard.add(2)
         assert not g2.problems, g2.problems
         assert 2 in board.learned and board.w1_received.count("?WDP,POLL") == polls + 2, board.w1_received
+
+        # A mesh client W1 has learned (an Uppity Spinner) that NaviCore learned too but was not hearing at the snapshot,
+        # lost during the test and not heard again: noted, not failed (run 20261231-085118). The same loss with W1
+        # knowing no such client still fails.
+        board.learned.add(12)
+        board.w1_clients = {12: "Uppity Spinner"}
+        with G.nc_guard(b) as g3:
+            board.forget(12)
+        assert not g3.problems, g3.problems
+        assert "WCB12 (Uppity Spinner), a mesh client W1 has learned" in read(os.path.join(b.out_dir, "session.log"))
+        board.w1_clients = {}
+        board.learned.add(12)
+
+        def gone_unknown():
+            with G.nc_guard(b):
+                board.forget(12)
+        assert "not re-learned after two ?WDP,POLL" in str(_raises(gone_unknown))
         b.close()
     finally:
         _slow_guard(saved)

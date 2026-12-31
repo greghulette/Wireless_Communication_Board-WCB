@@ -292,15 +292,46 @@ def _restore_peers(nc, snap, w1, note):
     deadline = time.monotonic() + RELEARN_WAIT_S
     while True:
         try:
-            lost, fell = _lost_peers(snap, *_peer_state(nc.wdp_view()))
+            rows, peers = _peer_state(nc.wdp_view())
+            lost, fell = _lost_peers(snap, rows, peers)
         except (AssertionError, ValueError):
             pass
         if not lost and not fell:
             note("NaviCore re-learned its lost peer(s)")
             return problems
         if time.monotonic() >= deadline:
+            short = (before or 0) - (peers or 0)
+            clients = _unheard_clients(w1, rows) if not lost and fell else []
+            if clients and len(clients) >= short:
+                # Every peer the snapshot listed is back; what is missing is a mesh client of the droid's own (an
+                # Uppity Spinner), learned by W1 too, that NaviCore did not hear when the snapshot was taken and hears
+                # only now and then: it answers the polls, but NaviCore seldom receives it (run 20261231-085118, where a
+                # defaults boot wiped the list - WCB_Client _loadLearnedPeers on another network). It is learned again
+                # when NaviCore next hears it advertise twice; nothing a guard sends brings that sooner.
+                names = ", ".join(f"WCB{n}" + (f" ({a})" if a else "") for n, a in clients)
+                note(f"NaviCore's learned-peer count is {short} short of the snapshot's: {names}, a mesh client W1 "
+                     f"has learned and NaviCore was not hearing when the snapshot was taken - learned again once "
+                     f"NaviCore hears it advertise twice; not failed")
+                return problems
             return problems + [f"learned peer(s) {lost or which} not re-learned after two ?WDP,POLL: not on the air now"]
         time.sleep(0.5)
+
+
+def _unheard_clients(w1, rows):
+    """[(board, alias)] of W1's learned mesh clients (CLIENT=1, PEER=2 in its ?WDP,DUMP) that NaviCore's `rows` show as
+    no learned peer of its own: devices of the droid's - not bench WCBs, whose rows NaviCore always has. [] when W1
+    cannot be read."""
+    from .navicore import parse_wdp
+    try:
+        view = parse_wdp([x.rstrip() for x in w1.run("?WDP,DUMP", timeout=8)])
+    except AssertionError:
+        return []
+    out = []
+    for r in view.get("rows", []):
+        n = int(r["N"]) if str(r.get("N", "")).isdigit() else None
+        if n is not None and r.get("CLIENT") == "1" and r.get("PEER") == "2" and rows.get(n) != "2":
+            out.append((n, r.get("ALIAS") or ""))
+    return out
 
 
 def _restore_mode(nc, snap, w1, note):
