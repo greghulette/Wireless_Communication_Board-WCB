@@ -154,12 +154,12 @@
   ],
   "camera": {
     "w3_led": [
-      0.3477,
-      0.2389,
-      0.3945,
-      0.3222
+      0.6609,
+      0.3139,
+      0.7078,
+      0.3972
     ],
-    "note": "Fallback only: led.pin_moves_camera finds W3's LED itself each run by blinking it with ?IDENTIFY (hil/benchcam.py find_blinking_led), because the camera mount drifts. This is where that found it on 2026-12-24 after the camera was re-aimed: (475, 202) of the LifeCam's raw 1280x720 frame."
+    "note": "Fallback only: led.pin_moves_camera finds W3's LED itself each run by blinking it with ?IDENTIFY (hil/benchcam.py find_blinking_led), because the camera mount drifts. This is where that found it on 2026-12-31 after the 12-30 rewire moved the camera back: about (876, 256) of the LifeCam's raw 1280x720 frame (2026-12-24: (475, 202))."
   },
   "navicore_repo": "C:/Users/ghulette/.claude-worktrees/NaviCore/hil-week",
   "fixtures": {

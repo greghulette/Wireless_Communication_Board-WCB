@@ -14308,5 +14308,22 @@ def t_absent_wcbs(tmp):
 TESTS.append(t_absent_wcbs)
 
 
+def t_benchcam_is_led(tmp):
+    """hil/benchcam.py is_led: the blink finder's densest patch is W3's LED when it holds FIND_MIN_PX pixels, or a
+    smaller FIND_MIN_DENSE_PX that is most of what turned - the camera far back in a lit room (run 20261231-085118:
+    32 px turned, where the old 40 px floor fell back to a stale window on another board); scattered noise is not."""
+    from hil import benchcam as B
+    assert B.is_led({"px": 400, "lost_px": 861}), "the dark room of 2026-12-24"
+    assert B.is_led({"px": 40, "lost_px": 500}), "FIND_MIN_PX alone is enough"
+    assert B.is_led({"px": 26, "lost_px": 32}), "a small LED that is most of what turned"
+    assert not B.is_led({"px": 16, "lost_px": 90}), "a small patch among scattered turns is noise"
+    assert not B.is_led({"px": 10, "lost_px": 11}), "under FIND_MIN_DENSE_PX"
+    assert not B.is_led({"lost_px": 0}), "nothing turned"
+    assert B.LIT_MIN_PX < B.LIT_MIN_PX_CONFIGURED
+
+
+TESTS.append(t_benchcam_is_led)
+
+
 if __name__ == "__main__":
     sys.exit(main())

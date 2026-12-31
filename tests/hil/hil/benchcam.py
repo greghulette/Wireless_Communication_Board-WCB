@@ -131,7 +131,21 @@ cv2.imwrite(out, last)
 print(json.dumps(res), flush=True)
 """
 
-FIND_MIN_PX = 40   # fewer pixels than this losing their blue is noise, not the LED
+FIND_MIN_PX = 40   # this many pixels losing their blue in the densest patch are the LED, wherever the rest went
+# A smaller patch is the LED too when it holds most of what turned: one small LED and little else. The camera farther
+# back, or a lit room's exposure shrinking the halo, makes the LED that small (2026-12-31, room lit: 32 px turned and
+# ~60 px lit, against 222-861 turned and a 540 px lit reference in the dark room of 2026-12-24); noise never gathers so.
+FIND_MIN_DENSE_PX, FIND_DENSE_SHARE = 15, 0.6
+# The least idle-blue light a FOUND window may show for led.pin_moves_camera to tell lit from dark (dark reads 0-5).
+# A configured window is held to 150: once the camera moves it can sit on another board's blue (2026-12-31: 36 px).
+LIT_MIN_PX, LIT_MIN_PX_CONFIGURED = 30, 150
+
+
+def is_led(info):
+    """True when find_blinking_led's figures name an LED: FIND_MIN_PX in the densest patch, or FIND_MIN_DENSE_PX there
+    making up FIND_DENSE_SHARE of every pixel that turned."""
+    px = info.get("px", 0)
+    return px >= FIND_MIN_PX or (px >= FIND_MIN_DENSE_PX and px >= FIND_DENSE_SHARE * info.get("lost_px", 0))
 
 
 def find_blinking_led(out_jpg, trigger, base_frames=10, blink_s=3.0, timeout=60):
@@ -139,7 +153,7 @@ def find_blinking_led(out_jpg, trigger, base_frames=10, blink_s=3.0, timeout=60)
     frames, then trigger() (a command that turns the LED another colour for a few seconds - ?IDENTIFY blinks red/green
     for 5 s and saves nothing), then `blink_s` s of frames. The pixels blue in nearly every frame before and nearly none
     after are that LED, however the camera has moved since a window was measured. -> (window, info): window is a
-    normalised (x0, y0, x1, y1), a 60 px square on the densest patch of them, or None when fewer than FIND_MIN_PX turned there (the LED
+    normalised (x0, y0, x1, y1), a 60 px square on the densest patch of them, or None when that patch is no LED (is_led; the LED
     is out of frame or hidden); info is the script's figures. The frame before the trigger is saved to `out_jpg` with
     the window drawn. Raises CameraMissing / RuntimeError like blue_light."""
     p = subprocess.Popen([VENV_PY, "-c", _FIND_SCRIPT, SNAP_DIR, out_jpg, CAMERA, str(base_frames), str(blink_s)],
@@ -163,7 +177,7 @@ def find_blinking_led(out_jpg, trigger, base_frames=10, blink_s=3.0, timeout=60)
     if p.returncode != 0:
         raise RuntimeError(f"bench camera: {(err or out).strip().splitlines()[-1:] or p.returncode}")
     info = json.loads(out.strip().splitlines()[-1])
-    if info.get("px", 0) < FIND_MIN_PX:
+    if not is_led(info):
         return None, info
     w, h = info["size"]
     x0, y0, x1, y1 = info["box"]

@@ -698,7 +698,7 @@ def led_pin_moves_camera(bench):
             ref = statistics.median(look("0_gpio48"))
         except benchcam.CameraMissing as e:
             raise Skip(str(e)) from None
-        if ref < 150:
+        if ref < (benchcam.LIT_MIN_PX if found else benchcam.LIT_MIN_PX_CONFIGURED):
             raise Skip(f"the camera sees no lit LED in W3's window ({looks['0_gpio48']} blue pixels): its ?IDENTIFY "
                        f"blink {'was found at ' + str(info.get('center')) if found else 'showed nowhere'}; check the "
                        f"camera against led_w3_find.jpg and led_w3_0_gpio48.jpg in the run folder")
