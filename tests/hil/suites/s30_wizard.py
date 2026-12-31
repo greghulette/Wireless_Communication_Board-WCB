@@ -142,6 +142,21 @@ def _store_line(w):
     return tuple(int(v) for v in m.groups())       # count, bytes, cap
 
 
+def _saved_anyway(w, key, value, out):
+    """A save in a burst whose 'Stored:' reply never came: True when the board holds it after all. W2's USB console can
+    lose a line (run 20261231-085118: an empty line where 'Stored: Key='HM0299'' belonged, the save itself made), so
+    ?SEQ,GET decides. A save the board never ran - no reply, not stored, no 'store is full' in the burst - is sent once
+    more on its own; its refusal, if the store is full, is added to `out`."""
+    got = next((x.rstrip("\r\n") for x in w.run(f"?SEQ,GET,{key}") if x.startswith("[MGMT:SEQVAL,")), "")
+    if got.endswith(f"{key},OK,{value}"):
+        return True
+    if any("the sequence store is full" in x for x in out):
+        return False
+    again = [x.rstrip() for x in w.run(f"?SEQ,SAVE,{key},{value}", timeout=10)]
+    out.extend(again)
+    return any(f"Stored: Key='{key}'" in x for x in again)
+
+
 def _fill_store(w, many):
     """Fill w's sequence store with throwaway sequences until it refuses one: FULL_SIZES (seq.store_full's fill) or,
     with many, MANY_VALUE under 6-character keys, MANY_BURST saves to a burst. Each value is a ;S0 write that nothing
@@ -163,7 +178,7 @@ def _fill_store(w, many):
             w.run(f"?SEQ,SAVE,{burst[-1][0]},{burst[-1][1]}", timeout=10)
             out = [x.rstrip() for x in w.dev.since(m)]
             for key, value in burst:
-                if any(f"Stored: Key='{key}'" in x for x in out):
+                if any(f"Stored: Key='{key}'" in x for x in out) or _saved_anyway(w, key, value, out):
                     stored[key] = len(value)
                 else:
                     full = True
