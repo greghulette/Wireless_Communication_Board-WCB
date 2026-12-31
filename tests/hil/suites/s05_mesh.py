@@ -865,7 +865,7 @@ def rterm_stop(bench):
 
 # ============================================================ WCB-WP54: ;W routing forms
 AMBIGUOUS = r'^\[;w\] Alias "{}" is ambiguous \(multiple boards\)'     # processWCBMessage (WCB.ino)
-CLIENT_IDS = (14, 13, 12, 11, 10, 8, 7, 5, 4, 3)    # for a probe client that sends no commands (mesh.alias_ambiguous_client)
+CLIENT_IDS = (14, 13, 11, 10, 9, 8, 7, 5, 4, 3)    # for a probe client that sends no commands (mesh.alias_ambiguous_client)
 
 
 def _alias_of(tokens):

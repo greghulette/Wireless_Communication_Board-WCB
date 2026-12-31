@@ -1747,7 +1747,7 @@ def pulse_accuracy_under_mesh_load(bench):
             _pwm_reboot(w, m)
             s4.pwm_in()
             time.sleep(0.6)
-            with probe_in_mesh(bench, "probe2", 12) as probe:
+            with probe_in_mesh(bench, "probe2", 9) as probe:
                 pm = s4.probe.dev.mark()
                 for i in range(steps):
                     s3.pwm_out(1200 if i % 2 == 0 else 1800)

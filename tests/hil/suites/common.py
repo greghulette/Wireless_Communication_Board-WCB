@@ -319,12 +319,14 @@ def mesh_params(bench):
                 channel=int(value("?WCBCH,")), quantity=int(value("?WCBQ,")), checksum=value("?ETM,CHKSM,").upper() == "ON")
 
 
-# The two WCBs, 6 and 9 (W1's learned peers from boards long gone, forgotten 2026-10-22 because channel sync searched
-# for them after every boot; still kept out, which costs nothing), the old MgmtRelay (19) and NaviCore (20). Any other WCB on the
+# The two WCBs, 6 (W1's learned peer from a board long gone, forgotten 2026-10-22 because channel sync searched for it
+# after every boot; still kept out, which costs nothing), the Uppity Spinner (12: a real mesh client on the bench since
+# 2026-12-30, a learned peer of every WCB, which a probe under its id would downgrade), the old MgmtRelay (19) and
+# NaviCore (20). 9, forgotten with 6, took over the probe tests that used 12 (2026-12-31). Any other WCB on the
 # bench (bench.wcb_numbers(), a WCB3 once it is listed) is refused too, by probe_in_mesh: a probe joined under a
 # real board's id shares its MAC, and its temporary advert downgrades that learned peer and persists it
 # (WCB_WDP.cpp:658-669).
-FORBIDDEN_MESH_IDS = (1, 2, 6, 9, 19, 20)
+FORBIDDEN_MESH_IDS = (1, 2, 6, 12, 19, 20)
 # A board number is 1..MAX_WCB_COUNT wherever the firmware takes one: ?WCB (WCB.ino:6707), ?WCBQ
 # (saveWCBQuantityPreferences, WCB_Storage.cpp:515), a ;W target (WCB.ino:8153), a ?MGMT,PULL target (WCB.ino:5163).
 MAX_WCB_COUNT = 20                               # WCB.ino:129
@@ -336,8 +338,9 @@ def absent_wcbs(bench, n=1):
     bench of W1 and W2, so the tests that used a literal 3 send exactly what they sent; [4] once a real WCB3 is listed.
 
     Left out besides bench.wcb_numbers(): NaviCore's id (hil.links.NAVICORE_ID, the special peer, WCB.ino:138) and the
-    rest of FORBIDDEN_MESH_IDS - 6 and 9 were W1's learned peers until 2026-10-22, and 19 is the id
-    s15's NEVER_HEARD keeps unheard. The probe clients' temporary ids are NOT left out: they take 3-5, 7, 8 and 10-18
+    rest of FORBIDDEN_MESH_IDS - 6 was W1's learned peer until 2026-10-22, 12 is the Uppity Spinner (a ;W12 reaches it),
+    and 19 is the id s15's NEVER_HEARD keeps unheard. The probe clients' temporary ids are NOT left out: they take 3-5,
+    7-11 and 13-18
     (s05 CLIENT_IDS, s19 MESH_IDS, s13/s14/s15/s18/s21/s22/s43), so nothing would be left, and probe_in_mesh forgets a
     client when its test ends. What one leaves on W1 until its next boot is that id's ?STATS counters and 'heard since
     boot' (lastSeenMs, wcbPeerEverSeen, WCB.ino:9209-9212); peers.wcbq_live, which reads the absent board's counters as

@@ -14287,8 +14287,8 @@ def t_absent_wcbs(tmp):
     assert C.absent_wcbs(bench(1, 2, mesh_only=[3])) == [4], "a mesh-only WCB3 is not absent"
     assert C.absent_wcbs(bench(1, 2, 3, 4, 5)) == [7], "6 is reserved (FORBIDDEN_MESH_IDS: W1's learned peer until 2026-10-22)"
     every = C.absent_wcbs(two, 14)
-    assert every == [3, 4, 5, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18], every
-    assert NAVICORE_ID == 20 and not set(every) & {1, 2, 6, 9, 19, NAVICORE_ID}, every
+    assert every == [3, 4, 5, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18], every
+    assert NAVICORE_ID == 20 and not set(every) & {1, 2, 6, 12, 19, NAVICORE_ID}, every
     assert "fewer than 15 board numbers" in str(_raises(lambda: C.absent_wcbs(two, 15), runner.Skip))
     full = bench(*range(1, NAVICORE_ID))            # every WCB number below NaviCore's is on the bench
     _raises(lambda: C.absent_wcbs(full), runner.Skip)
@@ -14296,6 +14296,13 @@ def t_absent_wcbs(tmp):
     msg = str(_raises(lambda: C.probe_in_mesh(bench(1, 2, 3), "probe1", 3).__enter__(), runner.Skip))
     assert msg == "mesh id 3 is WCB3's, a board on this bench", msg
     _raises(lambda: C.probe_in_mesh(two, "probe1", NAVICORE_ID).__enter__(), AssertionError)
+    # 12 is the Uppity Spinner's (a real client on the bench mesh since 2026-12-30): no probe id, no absent board
+    _raises(lambda: C.probe_in_mesh(two, "probe1", 12).__enter__(), AssertionError)
+    import suites.s05_mesh as s05
+    import suites.s19_client_mesh as s19
+    taken = set(C.FORBIDDEN_MESH_IDS)
+    assert not {k: v for k, v in s19.MESH_IDS.items() if v in taken}, s19.MESH_IDS
+    assert not set(s05.CLIENT_IDS) & taken, s05.CLIENT_IDS
 
 
 TESTS.append(t_absent_wcbs)

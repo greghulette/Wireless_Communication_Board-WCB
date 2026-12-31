@@ -8,11 +8,11 @@ ripgrep silently skips it). Rules from the specs:
   it is restored in a finally, as the first command, and W1 is never reset in that window.
 - An ETM ACK does not mean execution (WCB.ino:4269-4272): delivery is asserted on the probe wire.
 - WCB.run() breaks while CMDCHAR is not ';', the delimiter is ',', or the LFI is ';'; those windows use dev.send.
-- Probe mesh ids are temporary and never 1/2/19/20 (probe_in_mesh); a temporary peer is evicted 50 s after it
+- Probe mesh ids are temporary and never 1/2/6/12/19/20 (probe_in_mesh); a temporary peer is evicted 50 s after it
   goes silent (WCB.ino:508), and until then every broadcast expects its ACK, so those tests run last.
 - The coverage re-scan tests at the end (docs/hil_plan/WCB.md WP19, WP30, WP35, WP48) never change ?MAC, ?EPASS, ?WCB
   or ?WCBCH. Where the plan deafens W1 (_deaf_w1) to lose a controller's ACK, a probe stands in as the controller
-  (?CONTROLLER,ON,15) and MESH LEAVE silences it. A probe joined PERMANENTLY (ids 12 and 13) is learned and persisted
+  (?CONTROLLER,ON,15) and MESH LEAVE silences it. A probe joined PERMANENTLY (ids 9 and 13) is learned and persisted
   by every WCB and by NaviCore, so those tests forget it everywhere in their finally (_forget_everywhere).
 """
 import re
@@ -3231,11 +3231,11 @@ def autojoin_permanent_downgrade(bench):
     """WCB-WP19 row 1. wdpOnAdvertReceived (WCB_WDP.cpp) counts a sender's adverts and on the second one joins a
     non-temporary device with addActivePeer(id, learned) - 'auto-joined', persisted by saveLearnedPeers 5 s later
     (LEARNED_FLUSH_DEBOUNCE_MS) - and one advertising TEMPORARY with addTemporaryPeer, which clears a learned bit
-    ('downgraded to temporary'); loadLearnedPeers restores the mask at boot (WCB.ino). The probe is id 12 and only
+    ('downgraded to temporary'); loadLearnedPeers restores the mask at boot (WCB.ino). The probe is id 9 and only
     receives (sharing the id is fine, s19 MESH_IDS). W2 and NaviCore learn it too, so the cleanup forgets it on every WCB
     and sends NaviCore FORGET_PEER. The second join goes past probe_in_mesh, which refuses a PEER=2 id. The expected
     restore counts come from the baseline ?PEERSLIVE: live = WCBQ floor peers + learned + temporary."""
-    n = 12
+    n = 9                                  # 12 until the Uppity Spinner took it (common.FORBIDDEN_MESH_IDS)
     w = usb_wcb(bench)
     me = bench.usb_wcb_number()
     _require_id_free(w, n)
