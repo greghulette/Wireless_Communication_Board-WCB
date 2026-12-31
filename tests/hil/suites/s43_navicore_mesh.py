@@ -2740,8 +2740,14 @@ def telemetry_fields_rates(bench):
     hbs, chs = frames(wm, "rc_hb"), frames(wm, "rc_ch")
     gaps = [round(b[0] - a[0], 2) for a, b in zip(hbs, hbs[1:])]
     notes.append(f"8 s: {len(hbs)} rc_hb, gaps {gaps}; {len(chs)} rc_ch")
-    if len(hbs) < 3 or any(not 1.6 <= g <= 2.5 for g in gaps):
-        problems.append(f"rc_hb came {len(hbs)} times in 8 s, {gaps} s apart; expected every 2 s")
+    # rc_hb is best effort and never re-sent (kyber-no-resend), so one frame lost on the air leaves one gap of two
+    # periods (runs 20261005-221308 and 20261231-085118: [.., 3.97, ..] and [.., 3.98]); a wrong rate shows in every gap.
+    singles = [g for g in gaps if 1.6 <= g <= 2.5]
+    doubles = [g for g in gaps if 3.6 <= g <= 4.5]
+    if len(hbs) < 3 or len(singles) + len(doubles) != len(gaps) or len(doubles) > 1:
+        problems.append(f"rc_hb came {len(hbs)} times in 8 s, {gaps} s apart; expected every 2 s (one lost frame allowed)")
+    elif doubles:
+        notes.append(f"one rc_hb lost on the air (best effort, never re-sent): a {doubles[0]} s gap")
     for _, o in hbs[-1:]:
         want = {"id": nid, "fw": fw, "mode": mode, "sbusLost": False, "sbusFail": False}
         bad = {k: o.get(k) for k in want if o.get(k) != want[k]}
