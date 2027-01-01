@@ -154,7 +154,9 @@ def _wcb3_kyber_local(bench):
 
 class KyberPad:
     """The Kyber's button pad driven through the controller, routed to output B for the block and put back after:
-    the route to NaviCore (clear_faults), and the pad channel at the value NaviCore read there at the start (`rest`)."""
+    the route the controller boots with (clear_faults, BOOT_ROUTE: both outputs since SBUSController 6305b4d), and
+    the pad channel at the value NaviCore read there at the start (`rest`). Full run 20270101-181401 failed
+    probe.device_links and link.out here: this looked for 'routed back' (to NaviCore), the words before BOOT_ROUTE."""
 
     def __init__(self, bench, ctl, ch, released, rest):
         self.bench, self.ctl, self.ch, self.released, self.rest = bench, ctl, ch, released, rest
@@ -177,9 +179,9 @@ class KyberPad:
         problems = []
         try:
             self.ctl.channel(self.ch, self.released)
-            done = self.ctl.clear_faults()
-            if not any("routed back" in x for x in done):
-                problems.append(f"the route back to NaviCore was not confirmed: {done}")
+            done = self.ctl.clear_faults()      # the route back to what the image boots with (hil/sbus.py BOOT_ROUTE)
+            if not any(x.startswith("the controls routed") for x in done):
+                problems.append(f"the route back from the Kyber was not confirmed: {done}")
             self.ctl.channel(self.ch, self.rest)
         except AssertionError as e:
             problems.append(f"the controller could not be put back: {e}")

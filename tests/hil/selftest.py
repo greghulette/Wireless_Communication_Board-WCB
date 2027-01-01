@@ -14056,6 +14056,40 @@ def t_navicore_config_retries(tmp):
 TESTS += [t_navicore_config_retries]     # a CONFIG line cut in NaviCore's TX ring is asked for again
 
 
+def t_kyber_pad_route_back(tmp):
+    """s52 KyberPad puts the controller back with clear_faults and wants its word that the route went back - to what
+    the image boots with (hil/sbus.py BOOT_ROUTE), whose line full run 20270101-181401's probe.device_links and link.out
+    refused, looking for the old 'routed back' (to NaviCore). A clear_faults that reports no route change fails the
+    block; the pad channel goes back to `rest` either way. Driven by the real SbusCtl on a FakeInf8 (kyber-sbus)."""
+    import suites.s52_kyber_device as K
+    from hil.sbus import SbusCtl
+    fake = FakeInf8(route=True)
+    dev = FakeNaviDev(fake.script, "sbus")
+    dev.fake = fake
+    notes = []
+
+    class B:
+        note = staticmethod(notes.append)
+
+    saved = K.time.sleep
+    K.time.sleep = lambda x: None
+    try:
+        ctl = SbusCtl(dev)
+        ctl.NUDGE_S = 0.02
+        ctl.test_state()
+        with K.KyberPad(B, ctl, 7, 991, 992):
+            assert dev.fake.st["route"] == "kyber", dev.fake.st
+        assert dev.fake.st["route"] == "both" and not notes, (dev.fake.st, notes)
+        ctl.clear_faults = lambda: []                  # an image that never reports the route going back
+        e = _raises(lambda: K.KyberPad(B, ctl, 7, 991, 992).__exit__(None, None, None))
+        assert "the route back from the Kyber was not confirmed" in str(e), e
+    finally:
+        K.time.sleep = saved
+
+
+TESTS += [t_kyber_pad_route_back]        # the Kyber pad's route back, in BOOT_ROUTE's words
+
+
 def t_serial_open_timeout(tmp):
     """hil/serialdev.py _open_port against a scripted open that hangs (WCB1's CH343, run 20261008-073116): it raises
     after OPEN_TIMEOUT_S with last_error_at set, and a second open while the first is still stuck raises at once
