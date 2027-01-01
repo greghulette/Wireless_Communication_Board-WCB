@@ -249,8 +249,13 @@ active peers = {1..WCBQ}  ∪  {learned peers}  ∪  {temporary peers}  ∪  {co
   version + MAC‑octet fingerprint + 20‑bit mask) and restored on every boot. Heartbeats drive
   online/offline as always, but membership never self‑evicts — a powered‑down board stays a
   member and simply shows offline until it returns. Cleanup is deliberately the operator's call:
-  `?WDP,FORGET,<id>` (one) or `?WDP,CLEAR` (all learned). Changing the mesh MAC octets discards
-  the saved membership (the fingerprint no longer matches).
+  `?WDP,FORGET,<id>` (one) or `?WDP,CLEAR` (all learned, and a table kept from another group).
+  A boot under other mesh MAC octets does not load the saved membership (the fingerprint no
+  longer matches) but keeps it: `[PEER] learned-peer table saved under other MAC octets (o2:o3) —
+  kept, not loaded`, and the next boot back on those octets restores it. An empty membership is
+  not saved over another group's table; a peer learned on the new group is, and replaces it.
+  Until 2027-01-01 the table was discarded, and a round trip lost every peer not heard again
+  (W1 re-learned WCB3 in 57 s, the Uppity Spinner not in 130 s). WCB_Client 1.20.1 does the same.
 - **Temporary peers.** A device can advertise the `FLAGS`/TEMPORARY bit (§3) to say
   *"adopt me, but don't keep me."* It registers live like a learned peer (so the mesh can reach
   it) but is **never persisted** to `learned_peers`, is **gone on reboot**, and is **evicted after

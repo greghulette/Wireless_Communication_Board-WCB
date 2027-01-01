@@ -1108,3 +1108,60 @@ def identity_change_rejoin(bench):
             problems.append(f"after the restore NaviCore joined as {back}, not device {me}")
     bench.note(f"deviceId {n} for one boot: {facts}")
     assert not problems, "; ".join(problems)
+
+
+# ============================================================ learned peers across another network (WCB_Client 1.20.1)
+RESTORED = re.compile(r"^\[WCB_Client\] restored (\d+) learned peer\(s\)")
+KEPT = "[WCB_Client] learned-peer table saved under other octets ({}:{}) - kept, not loaded"
+
+
+def _restored(lines):
+    """The count in begin()'s '[WCB_Client] restored <n> learned peer(s)' (_loadLearnedPeers), or None without one."""
+    return next((int(r.group(1)) for x in lines for r in [RESTORED.match(x)] if r), None)
+
+
+@test("ncboot.learned_peers_kept_other_octets", "NaviCore keeps its learned peers across one boot on another network "
+      "(WCB_Client 1.20.1): with its 3rd MAC octet flipped it prints the kept line and restores nothing; with the config "
+      "put back the next boot restores as many learned peers as before (NaviCore restarts three times)",
+      needs=["navicore"], links=[], opt_in="navicore_reboot")
+def learned_peers_kept_other_octets(bench):
+    """Greg 2027-01-01 ("make the fix", "fix navicore too"). WCB_Client's _loadLearnedPeers cleared NVS wcb_peers when
+    begin() ran under other octets, so a defaults boot - nccfg.hook_config_unreadable's, or a user's - cost NaviCore
+    every learned peer until it heard each advertise again, and the Uppity Spinner (id 12), which NaviCore seldom hears,
+    stayed missing (full run 20261231-085118). 1.20.1 keeps the table and restores it back on its own octets. A first
+    restart reads the count of learned peers begin() restores today; none skips the test. The flipped octet goes in
+    through SET_CONFIG inside nc_guard, and _put_back writes the snapshot back and restarts however the body ends."""
+    nc = _nc(bench)
+    _restartable(nc)
+    problems, facts = [], {}
+    with nc_guard(bench, nc=nc) as g:
+        net = g.before["wcbNetwork"]
+        o2, o3 = int(net["macOct2"]), int(net["macOct3"])
+        m, _, _ = _restart(g.nc, "json")
+        n0 = _restored(_flushed(g.nc, m))
+        if not n0:
+            raise Skip(f"NaviCore's boot restored no learned peer ({n0}): there is no table to keep")
+        failure = None
+        try:
+            g.nc.set_config({"wcbNetwork": {"macOct3": o3 ^ 0x01}})
+            m, _, _ = _restart(g.nc, "json")
+            away = _flushed(g.nc, m)
+            kept = KEPT.format("%02X" % o2, "%02X" % o3)
+            facts.update(before=n0, away_kept=kept in away, away_restored=_restored(away))
+            if kept not in away:
+                problems.append(f"the boot on the flipped octet did not print {kept!r}: its [WCB_Client] lines "
+                                f"{[x for x in away if x.startswith('[WCB_Client] ')][:6]}")
+            if _restored(away) is not None:
+                problems.append(f"the boot on the flipped octet restored {_restored(away)} learned peer(s)")
+            g.nc.set_config(g.before_text)
+            m, _, _ = _restart(g.nc, "json")
+            home = _flushed(g.nc, m)
+            facts["home_restored"] = _restored(home)
+            if _restored(home) != n0:
+                problems.append(f"back on its own octets NaviCore restored {_restored(home)} learned peer(s), "
+                                f"not the {n0} it had")
+        except Exception as e:  # noqa: BLE001 - raised by _put_back once the config is back
+            failure = e
+        _put_back(g.nc, g.before_text, failure)
+    bench.note(f"learned peers across a boot on another octet: {facts}")
+    assert not problems, "; ".join(problems)

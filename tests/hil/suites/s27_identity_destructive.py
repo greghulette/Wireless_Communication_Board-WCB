@@ -18,7 +18,7 @@ over the mesh for a moment is still reachable to the test. Rules:
 - The coverage re-scan rows (docs/hil_plan/WCB.md WCB-WP16) that are here: row 1 (ident.hw_other_chip_refused, and
   ident.hw_setter on a same-chip version), row 2 (ident.mac_hex_refused), row 3 (wdp.peers.add_forget_survive_quick_reboot;
   its plain-reboot half, the restore count, is boot.banner_w1 in s29 and wdp.autojoin_permanent_downgrade in s18),
-  row 4 (wdp.peers.fingerprint_discard), row 5 (wdp.peers.forget_learned_persists), row 6 (ident.sender_id_mac_bound)
+  row 4 (wdp.peers.fingerprint_kept), row 5 (wdp.peers.forget_learned_persists), row 6 (ident.sender_id_mac_bound)
   and row 7 (the Maestro self-slot repair inside ident.wcb_number_reboot, which reuses that test's renumbered boot).
 """
 import re
@@ -1005,44 +1005,18 @@ def forget_learned_persists(bench):
     assert not problems, "; ".join(problems)
 
 
-RELEARN_WATCH_S = 130.0   # two WDP advert periods (~60 s each) and a margin
-
-
-def _watch_relearn(bench, w, learned, watch_s=RELEARN_WATCH_S):
-    """Back on W1's own octets after a boot that discarded its learned-peer table: which of the peers it had learned
-    come back by themselves - auto-join on an advert heard, PEER=2 in ?WDP,DUMP - and how long after the boot each took,
-    watched for up to `watch_s` -> {id: seconds}. Noted, not asserted: the discard is the design (loadLearnedPeers,
-    WCB.ino), and Greg asked (2027-01-01) whether a WCB loses its learned peers across a boot on another network as
-    NaviCore's WCB_Client does, and what that costs."""
-    cfg = next((x.rstrip() for x in w.run("?WDP,DUMP", timeout=8) if x.startswith("[WDPCFG:")), "no [WDPCFG] line")
-    t0, came = time.monotonic(), {}
-    while len(came) < len(learned):
-        rows = _dump_rows(w)
-        for n in learned:
-            if n not in came and rows.get(n) == 2:
-                came[n] = round(time.monotonic() - t0, 1)
-        if len(came) == len(learned) or time.monotonic() - t0 >= watch_s:
-            break
-        time.sleep(5)
-    missing = [n for n in learned if n not in came]
-    bench.note(f"after the round trip W1 re-learned by itself: "
-               + (", ".join(f"WCB{n} in {s} s" for n, s in sorted(came.items())) or "nothing")
-               + (f"; not within {watch_s:.0f} s: {missing} (put back with ?WDP,ADD)" if missing else "")
-               + f"; {cfg}")
-    return came
-
-
-@test("wdp.peers.fingerprint_discard", "A learned-peer table saved under other MAC octets is discarded at boot: with ?MAC,3 flipped for one boot W1 prints the discard line, restores nothing and has no learned peer; the octet and a second reboot put W1 back on the mesh with no table, the peers it re-learns by itself within 130 s are noted, and ?WDP,ADD puts back the rest (W1 off its mesh group for ~20 s; 2 reboots)", needs=["wcb1"], links=[])
-def fingerprint_discard(bench):
-    """WCB-WP16 row 4. saveLearnedPeers stores the membership mask with the octets it was saved under
-    (WCB.ino:9169-9180); loadLearnedPeers drops a table whose octets differ from the running ones and clears the
-    namespace (:9187-9201). ?MAC,3 writes the octet and the receive filter at once but the radio address only at boot
-    (WCB.ino:6485-6520, :9580-9595), so W1 is off its mesh group from the ?MAC,3 until the restore boot: both go on its
-    own USB, and the octet goes back first in the finally, as ident.mac_octet2_live does. Nothing may mark the table
-    dirty in between, or the pre-restart flush (WCB.ino:9859-9863) would save it again under the new octet: W1 hears
-    nothing while its filter is changed, and a temporary peer, which the TTL reaper could evict meanwhile, makes the test
-    skip. The discard cleared the namespace, so the restore boot restores nothing and the learned peers are put back with
-    ?WDP,ADD. WDP stays on: another group's octets drop W1's adverts at every WCB and WCB_Client (WCB.ino:5097)."""
+@test("wdp.peers.fingerprint_kept", "A learned-peer table saved under other MAC octets is kept, not loaded: with ?MAC,3 flipped for one boot W1 prints the kept line, restores nothing and has no learned peer, and a peer added and forgotten there (an empty table saved) does not overwrite it; back on its own octet the next boot restores every learned peer at once, with no ?WDP,ADD (W1 off its mesh group for ~30 s; 2 reboots)", needs=["wcb1"], links=[])
+def fingerprint_kept(bench):
+    """WCB-WP16 row 4, changed 2027-01-01 (Greg: "make the fix"). loadLearnedPeers keeps a table whose octets differ
+    from the running ones and loads nothing from it (WCB.ino), so one boot on another mesh group no longer loses the
+    fleet: before, it cleared the table, and run 20270101-020229 found W1 re-learned WCB3 by itself 56.7 s after the
+    round trip and the Uppity Spinner (id 12) not in 130 s. saveLearnedPeers writes no empty membership over another
+    group's table: on the flipped group ?WDP,ADD,<absent> then ?WDP,FORGET,<absent>, inside the 5 s debounce, leave a
+    dirty empty table whose flush must keep it. ?MAC,3 writes the octet and the receive filter at once but the radio
+    address only at boot (WCB.ino), so W1 is off its mesh group from the ?MAC,3 until the restore boot: both go on its
+    own USB, and the octet goes back first in the finally, as ident.mac_octet2_live does. A temporary peer, which the
+    TTL reaper could evict meanwhile (a save of the learned table under the new octet), makes the test skip. WDP stays
+    on: another group's octets drop W1's adverts at every WCB and WCB_Client."""
     w = usb_wcb(bench)
     me = bench.usb_wcb_number()
     problems = []
@@ -1056,16 +1030,18 @@ def fingerprint_discard(bench):
         floor = int(token(before[1], "?WCBQ,").split(",")[1])
         learned = _learned_peers(w, floor)
         if not learned:
-            raise Skip("W1 has no learned peers, so there is no saved table to discard")
+            raise Skip("W1 has no learned peers, so there is no saved table to keep")
         temporary = [n for n, peer in _dump_rows(w).items() if peer == 4]
         if temporary:
             raise Skip(f"WCB{temporary} are temporary peers: an eviction during the window would save the table again")
         count = _live_peers(w)
+        absent = absent_wcbs(bench)[0]
         bench.note(f"learned peers before: {learned}; live peers {count}; W1's 3rd MAC octet is 0x{o3}")
         other = "%02X" % (int(o3, 16) ^ 0x01)
+        kept = f"[PEER] learned-peer table saved under other MAC octets ({o2}:{o3}) — kept, not loaded"
         flipped = back = False
         restore = (f"on W1's USB console type ?MAC,3,{o3} then ?reboot, then "
-                   + " ".join(f"?WDP,ADD,{n}" for n in learned))
+                   + " ".join(f"?WDP,ADD,{n}" for n in learned) + " if ?PEERSLIVE lacks them")
         try:
             try:
                 flipped = True                         # before the send: one that timed out may still have landed
@@ -1076,8 +1052,9 @@ def fingerprint_discard(bench):
                 boot = _boot_lines(w.dev, bm)
                 if f"ESP-NOW MAC Address: 02:{o2}:{other}:00:00:{me:02X}" not in boot:
                     problems.append("the flipped boot did not take the new octet into its radio address")
-                if "[PEER] learned-peer table saved under different MAC octets — discarding" not in boot:
-                    problems.append("the flipped boot did not discard the learned-peer table")
+                if kept not in boot:
+                    problems.append(f"the flipped boot did not keep the table as saved under {o2}:{o3}: its [PEER] "
+                                    f"lines {[x for x in boot if x.startswith('[PEER] ')]}")
                 if [x for x in boot if x.startswith("[PEER] restored ")]:
                     problems.append("the flipped boot restored learned peers")
                 if _live_peers(w) != floor - 1:
@@ -1085,6 +1062,12 @@ def fingerprint_discard(bench):
                 still = [n for n in learned if not _has(w.run(f";W{n},?PEERSLIVE"), f"WCB {n} is not a reachable target")]
                 if still:
                     problems.append(f"after the flipped boot WCB{still} are still targets")
+                # An empty membership saved on the visited group: ADD and FORGET inside the 5 s debounce, one flush.
+                if not _has(w.run(f"?WDP,ADD,{absent}"), f"[WDP] added WCB{absent} as a peer"):
+                    problems.append(f"?WDP,ADD,{absent} did not confirm on the flipped group")
+                if not _has(w.run(f"?WDP,FORGET,{absent}"), f"[WDP] forgot WCB{absent}"):
+                    problems.append(f"?WDP,FORGET,{absent} did not confirm on the flipped group")
+                time.sleep(6)                          # LEARNED_FLUSH_DEBOUNCE_MS (5 s): the empty table's flush
             finally:
                 if flipped:
                     try:
@@ -1095,19 +1078,18 @@ def fingerprint_discard(bench):
                         back = f"ESP-NOW MAC Address: 02:{o2}:{o3}:00:00:{me:02X}" in boot
                         if not back:
                             raise AssertionError("the restore boot did not come up with W1's own octet")
-                        if [x for x in boot if x.startswith("[PEER] ")]:
-                            problems.append(f"the restore boot still found a learned-peer table: "
-                                            f"{[x for x in boot if x.startswith('[PEER] ')]}")
+                        want = f"[PEER] restored {len(learned)} learned peer(s) from NVS"
+                        if want not in boot:
+                            problems.append(f"the restore boot did not restore the kept table ('{want}'): its [PEER] "
+                                            f"lines {[x for x in boot if x.startswith('[PEER] ')]}")
                     except AssertionError as e:
                         problems.append(f"RESTORE NOT CONFIRMED ({(str(e).splitlines() or [repr(e)])[0]}): {restore}")
         finally:
-            if back:                                   # the discard cleared the table: put the learned peers back
-                try:
-                    came = _watch_relearn(bench, w, learned)
-                except AssertionError as e:            # a watch that could not read W1 still puts every peer back
-                    came = {}
-                    bench.note(f"the re-learn watch stopped: {(str(e).splitlines() or [repr(e)])[0]}")
-                _readd(w, [n for n in learned if n not in came], problems)
+            if back:                                   # a peer the kept table did not bring back goes back by hand
+                missing = [n for n in learned if n not in _learned_peers(w, floor)]
+                if missing:
+                    problems.append(f"back on its own octet W1 lacked learned peer(s) {missing}: put back with ?WDP,ADD")
+                    _readd(w, missing, problems)
                 _peers_online(bench, w, strict=False)
         if back:
             w.run("?DEBUG,ETM,ON")

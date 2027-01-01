@@ -26,7 +26,7 @@ ____    __    ____  __  .______       _______  __       _______      _______.   
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 ///*****                                                                                                         *****////
 ///*****                                          Created by Greg Hulette.                                      *****////
-///*****                                          Version 7.2.1_252028RDEC2026                                  *****////
+///*****                                          Version 7.2.1_011731RJAN2027                                  *****////
 ///*****                                                                                                        *****////
 ///*****                                 So exactly what does this all do.....?                                 *****////
 ///*****                       - Receives commands via Serial or ESP-NOW                                        *****////
@@ -204,7 +204,7 @@ bool debugPWMEnabled = false;
 bool debugPWMPassthrough = false;  // Debug flag for PWM passthrough operations
 // WCB Board HW and SW version Variables
 int wcb_hw_version = 0;  // Default = 0, Version 1.0 = 1 Version 2.1 = 21, Version 2.3 = 23, Version 2.4 = 24, Version 3.1 = 31, Version 3.2 = 32
-String SoftwareVersion = "7.2.1_252028RDEC2026";
+String SoftwareVersion = "7.2.1_011731RJAN2027";
 
 // ESP-NOW Statistics
 unsigned long espnowSendAttempts = 0;
@@ -10977,14 +10977,23 @@ void syncActivePeerRegistrations() {
 // ── Learned-peer persistence ─────────────────────────────────────────────────
 // Persist only MEMBERSHIP (which ids are learned) as a 20-bit mask — identity
 // (alias/caps) re-learns from adverts, and MACs are always derived, so there is
-// nothing else to store. Fingerprinted with the MAC octets so a mesh-group
-// change auto-invalidates the table instead of registering wrong-group peers.
+// nothing else to store. Fingerprinted with the MAC octets, so a board booted
+// under other octets (another mesh group) never registers the table's peers
+// there - and keeps the table for when it is back on its own group
+// (loadLearnedPeers). An empty membership is not written over a table saved
+// under other octets: a board that has learned nothing on the group it is
+// visiting keeps its home group's table. ?WDP,CLEAR clears it outright.
 void saveLearnedPeers() {
   if (learnedPeersFrozen) return;
   uint32_t mask = 0;
   for (int i = 0; i < MAX_WCB_COUNT; i++)
     if (wcbPeerLearned[i]) mask |= (1UL << i);
   preferences.begin("learned_peers", false);
+  if (mask == 0 && preferences.getUChar("ver", 0) == 1 &&
+      (preferences.getUChar("o2", 0) != umac_oct2 || preferences.getUChar("o3", 0) != umac_oct3)) {
+    preferences.end();                                 // another group's table, nothing learned here: keep it
+    return;
+  }
   preferences.putUChar("ver", 1);
   preferences.putUChar("o2", umac_oct2);
   preferences.putUChar("o3", umac_oct3);
@@ -10995,8 +11004,12 @@ void saveLearnedPeers() {
 // Restore the learned membership at boot. Each learned peer is registered LIVE
 // and is a permanent member from that moment — online/offline is tracked by its
 // heartbeats, but membership never self-evicts (only ?WDP,FORGET / ?WDP,CLEAR
-// remove). A blob captured under different MAC octets (a mesh-group change) or
-// an unknown schema version is discarded.
+// remove). A blob captured under different MAC octets (a mesh-group change) is
+// not loaded but KEPT: back on those octets, the next boot restores it, so one
+// boot on another group - a defaults boot, a config tried and put back - does
+// not lose the fleet, powered-off members included (2027-01-01: W1 re-learned
+// WCB3 in 57 s after such a round trip, and the Uppity Spinner not in 130 s).
+// An unknown schema version is ignored.
 void loadLearnedPeers() {
   preferences.begin("learned_peers", true);
   uint8_t  ver  = preferences.getUChar("ver", 0);
@@ -11006,9 +11019,8 @@ void loadLearnedPeers() {
   preferences.end();
 
   if (ver != 1) return;                               // no/older blob → nothing to restore
-  if (o2 != umac_oct2 || o3 != umac_oct3) {           // saved under a different mesh group
-    Serial.println("[PEER] learned-peer table saved under different MAC octets — discarding");
-    preferences.begin("learned_peers", false); preferences.clear(); preferences.end();
+  if (o2 != umac_oct2 || o3 != umac_oct3) {           // saved under a different mesh group: keep it for then
+    Serial.printf("[PEER] learned-peer table saved under other MAC octets (%02X:%02X) — kept, not loaded\n", o2, o3);
     return;
   }
 
@@ -11033,11 +11045,13 @@ void drainLearnedPeerMaintenance() {
   }
 }
 
-// Drop ALL learned + temporary peers (keeps the WCBQ floor). Backs ?WDP,CLEAR. Persists.
+// Drop ALL learned + temporary peers (keeps the WCBQ floor). Backs ?WDP,CLEAR. Persists, and a table kept from
+// another group (loadLearnedPeers) goes with it: CLEAR is a fresh start everywhere.
 void clearAllLearnedPeers() {
   int n = 0;
   for (int i = 0; i < MAX_WCB_COUNT; i++)
     if (wcbPeerLearned[i] || wcbPeerTemporary[i]) { removeActivePeer(i + 1); n++; }
+  if (!learnedPeersFrozen) { preferences.begin("learned_peers", false); preferences.clear(); preferences.end(); }
   saveLearnedPeers();
   learnedPeersDirty = false;
   if (n > 0) Serial.printf("[PEER] dropped %d learned peer(s)\n", n);
@@ -11501,8 +11515,8 @@ Serial.printf("Normal struct size: %d\n", sizeof(espnow_struct_message));
   rebuildActivePeers();
 
   // Re-inject learned peers persisted from a previous session — registered live
-  // (ESP-NOW is inited above) as permanent members. Discarded only if the MAC
-  // octets changed since they were saved (different mesh group).
+  // (ESP-NOW is inited above) as permanent members. Not loaded (but kept) when the
+  // MAC octets differ from those they were saved under (another mesh group).
   loadLearnedPeers();
 
   // Add broadcast peer

@@ -2341,7 +2341,8 @@ GATED = {
        for t in ("ncboot.banner_order", "ncboot.reboot_resets_ram_state", "ncboot.wcbs_see_reboot",
                  "ncboot.new_peer_after_boot", "ncboot.roll_call_missing_board", "ncboot.mesh_reboot",
                  "ncboot.boardtype2_mismatch", "ncboot.reboots_clean", "sbus.boot_quiet",
-                 "ncota.recovery_hard_reset", "ncboot.new_peer_fires_once")},
+                 "ncota.recovery_hard_reset", "ncboot.new_peer_fires_once",
+                 "ncboot.learned_peers_kept_other_octets")},                  # 2027-01-01, WCB_Client 1.20.1
     "ncboot.bad_device_id": ("navicore_identity", "takes NaviCore off the mesh with a saved invalid deviceId until it "
                                                   "is restored over USB; attended only"),
     "ncboot.identity_change_rejoin": ("navicore_identity", "takes NaviCore off the mesh with a saved invalid deviceId "
@@ -14041,42 +14042,6 @@ def t_navicore_config_retries(tmp):
 
 
 TESTS += [t_navicore_config_retries]     # a CONFIG line cut in NaviCore's TX ring is asked for again
-
-
-def t_watch_relearn(tmp):
-    """s27 _watch_relearn (wdp.peers.fingerprint_discard, Greg 2027-01-01 "Test it"): after the round trip it polls
-    ?WDP,DUMP until every peer W1 had learned shows PEER=2 again, timing each from the boot back, and notes the ones that
-    never did with the auto-join state; an unlearned row (PEER=0) or a floor member (1) does not count."""
-    from suites import s27_identity_destructive as S
-    polls, notes = [], []
-    script = [{3: 0}, {3: 2}, {3: 2, 12: 1}, {3: 2, 12: 2}]
-
-    class W:
-        def run(self, cmd, timeout=0):
-            assert cmd == "?WDP,DUMP", cmd
-            rows = script[min(len(polls), len(script) - 1)]
-            polls.append(1)
-            return [f"[WDP:N={n},CLIENT=0,ALIAS=x,HW=1,AGE=1,SEEN=1,PEER={p}]" for n, p in rows.items()] + \
-                   ["[WDPCFG:EN=1,AUTOJOIN=1,PEERS=4]", "[WDP:END,count=2]"]
-
-    class B:
-        note = staticmethod(notes.append)
-
-    saved = S.time.sleep
-    S.time.sleep = lambda x: None
-    try:
-        came = S._watch_relearn(B, W(), [3, 12], watch_s=60)
-        assert sorted(came) == [3, 12] and len(polls) == 4, (came, len(polls))   # the [WDPCFG] read, then 3 polls
-        assert notes[-1].startswith("after the round trip W1 re-learned by itself: WCB3 in ") and "AUTOJOIN=1" in notes[-1]
-        polls.clear()
-        script[:] = [{3: 2}]
-        came = S._watch_relearn(B, W(), [3, 12], watch_s=0)
-        assert list(came) == [3] and "not within 0 s: [12] (put back with ?WDP,ADD)" in notes[-1], (came, notes[-1])
-    finally:
-        S.time.sleep = saved
-
-
-TESTS += [t_watch_relearn]               # which learned peers W1 finds again by itself after a group change
 
 
 def t_serial_open_timeout(tmp):

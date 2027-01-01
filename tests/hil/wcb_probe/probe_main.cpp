@@ -77,7 +77,7 @@
 // tracker #79). 4: TXSKEW (tracker #78). 3: GPIO ISR service at level 3 (setup()). Otherwise the USB protocol is
 // unchanged from 2.
 // 9: MESH MAESTRO (advertise Maestros through WDP) and MESH JOIN TYPE=- (no WDP identity, so no adverts of its own).
-static const char *PROBE_VERSION = "9";
+static const char *PROBE_VERSION = "10";
 
 // V2.4 header pins — must match wcb_hw_version 24 in Code/WCB/wcb_pin_map.cpp.
 static const int8_t HDR_TX[6] = {-1, 8, 20, 25, 14, 13};
@@ -1044,6 +1044,11 @@ static void handleLine(String line) {
       mesh->setChecksum(chk.length() ? chk.toInt() != 0 : true);
       mesh->setTemporary(temp.length() ? temp.toInt() != 0 : true);
       mesh->setIdentity(strcmp(meshType, "-") ? meshType : "", "wcb_probe-2");   // "-": no identity, no adverts
+#if defined(WCB_CLIENT_VERSION_NUM) && WCB_CLIENT_VERSION_NUM >= 11900
+      // v10 (WCB_Client 1.20.1): channel sync came on by default in 1.19.0, and a probe at rank 100 + id could lead,
+      // search or answer a PROBE. An instrument does none of it: off is exactly the library before 1.19.0.
+      mesh->setChanSyncEnabled(false);
+#endif
       if (!mesh->begin()) {
         Serial.println("ERR WCB_Client begin failed — MESH LEAVE to reboot");
         return;
