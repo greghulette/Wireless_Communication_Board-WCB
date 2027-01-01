@@ -96,7 +96,10 @@ KNOWN_GOOD = "navicore"        # folder under BUILDS: the image on the board sin
 # board's limits in its config) with the hooks, WCB_Client 1.20.0 499fe6a, App SHA c9b7e0e464ffe2b7,
 # v0.2.0_252112ROCT26; navicore-relay kept. This line lagged its flash by two days: ncota.image_identity failed in full
 # run 20261027-100142 and every same-image flash skipped.
-BENCH_IMAGE = "navicore-limits"
+# navicore-peerskeep since 2027-01-01 17:40: NaviCore main 3648269 (its firmware is 9f19b3e's; the config tool moved on)
+# with the hooks, WCB_Client 1.20.1 c988079 (a learned-peer table saved under other octets is kept, not wiped - Greg's go
+# 2027-01-01), App SHA 716f78f2b5788cb6, v0.2.0_301352RDEC26; navicore-limits kept.
+BENCH_IMAGE = "navicore-peerskeep"
 FLASHED = "FLASHED.md"
 
 # NaviCore/CLAUDE.md:113 and docs/BUILD_AND_RELEASE.md:60, verbatim; build() refuses once CLAUDE.md stops naming it.
