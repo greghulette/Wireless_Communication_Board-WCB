@@ -34,6 +34,7 @@ name=HIL-<W1's SSID> interface=<adapter>` and `netsh wlan connect name=<its netw
 import contextlib
 import os
 import re
+import socket
 import struct
 import time
 
@@ -1947,12 +1948,15 @@ def _frames_in(w):
     return (int(m.group(1)), int(m.group(2))) if m else (None, None)
 
 
-# Frames a 40-line burst must add to 'copied': the PC's TCP merges small sends (23 for 40 lines in run 20261223-203256),
-# and a firmware without the copy prints no 'Frames in' line at all.
-RX_COPIED_MIN = 10
+# Frames a 40-line burst must add to 'copied'. With Nagle on, the PC's TCP merged the small sends as W1's ACKs came
+# back: 17-23 frames for 40 lines, then 5 (run 20261231-174910, all 40 ran, none kept). The burst now goes with
+# TCP_NODELAY and RX_GAP s between lines, so each line is a segment of its own. A firmware without the copy prints no
+# 'Frames in' line at all.
+RX_COPIED_MIN = 30
+RX_GAP = 0.02
 
 
-@test("ws.rx_frames_copied", "OPT-IN (wifi_pc): frames from the PC leave the WiFi driver's receive buffers at once (apRxCopy): with a client open on W1's access point, 40 one-line ;S0 frames sent with the loop free all run, in order, and ?WIFI 'Frames in' counts at least 10 more frames copied out of the WiFi buffers and none more kept in them", needs=["wcb1"], links=[], opt_in="wifi_pc")
+@test("ws.rx_frames_copied", "OPT-IN (wifi_pc): frames from the PC leave the WiFi driver's receive buffers at once (apRxCopy): with a client open on W1's access point, 40 one-line ;S0 frames sent with the loop free all run, in order, and ?WIFI 'Frames in' counts at least 30 more frames copied out of the WiFi buffers and none more kept in them (the lines go with TCP_NODELAY, 20 ms apart, so the PC's TCP cannot merge them)", needs=["wcb1"], links=[], opt_in="wifi_pc")
 def ws_rx_frames_copied(bench):
     """Heap probe 2026-12-23 (runs 20261223-193224, -194023, -194650, on 9aeebd6): the WiFi driver handed lwIP each
     frame from the PC in its own receive buffer, 2,432 bytes whatever the frame - 2-6 of them out at most of W1's lows,
@@ -1972,9 +1976,11 @@ def ws_rx_frames_copied(bench):
         try:
             _ws_quiet(ws, quiet=0.6, cap=4)
             c1, k1 = _frames_in(w)
+            ws.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # one line, one segment: no Nagle merging
             m = w.dev.mark()
             for k in range(40):
                 ws.send_text(f";S0{tag}{k:02d}\n")
+                time.sleep(RX_GAP)
             try:
                 w.dev.expect(rf"^{tag}39$", timeout=15, since=m)
             except AssertionError:
