@@ -1005,7 +1005,34 @@ def forget_learned_persists(bench):
     assert not problems, "; ".join(problems)
 
 
-@test("wdp.peers.fingerprint_discard", "A learned-peer table saved under other MAC octets is discarded at boot: with ?MAC,3 flipped for one boot W1 prints the discard line, restores nothing and has no learned peer; the octet, a second reboot and ?WDP,ADD put W1 back on the mesh with its learned peers (W1 off its mesh group for ~20 s; 2 reboots)", needs=["wcb1"], links=[])
+RELEARN_WATCH_S = 130.0   # two WDP advert periods (~60 s each) and a margin
+
+
+def _watch_relearn(bench, w, learned, watch_s=RELEARN_WATCH_S):
+    """Back on W1's own octets after a boot that discarded its learned-peer table: which of the peers it had learned
+    come back by themselves - auto-join on an advert heard, PEER=2 in ?WDP,DUMP - and how long after the boot each took,
+    watched for up to `watch_s` -> {id: seconds}. Noted, not asserted: the discard is the design (loadLearnedPeers,
+    WCB.ino), and Greg asked (2027-01-01) whether a WCB loses its learned peers across a boot on another network as
+    NaviCore's WCB_Client does, and what that costs."""
+    cfg = next((x.rstrip() for x in w.run("?WDP,DUMP", timeout=8) if x.startswith("[WDPCFG:")), "no [WDPCFG] line")
+    t0, came = time.monotonic(), {}
+    while len(came) < len(learned):
+        rows = _dump_rows(w)
+        for n in learned:
+            if n not in came and rows.get(n) == 2:
+                came[n] = round(time.monotonic() - t0, 1)
+        if len(came) == len(learned) or time.monotonic() - t0 >= watch_s:
+            break
+        time.sleep(5)
+    missing = [n for n in learned if n not in came]
+    bench.note(f"after the round trip W1 re-learned by itself: "
+               + (", ".join(f"WCB{n} in {s} s" for n, s in sorted(came.items())) or "nothing")
+               + (f"; not within {watch_s:.0f} s: {missing} (put back with ?WDP,ADD)" if missing else "")
+               + f"; {cfg}")
+    return came
+
+
+@test("wdp.peers.fingerprint_discard", "A learned-peer table saved under other MAC octets is discarded at boot: with ?MAC,3 flipped for one boot W1 prints the discard line, restores nothing and has no learned peer; the octet and a second reboot put W1 back on the mesh with no table, the peers it re-learns by itself within 130 s are noted, and ?WDP,ADD puts back the rest (W1 off its mesh group for ~20 s; 2 reboots)", needs=["wcb1"], links=[])
 def fingerprint_discard(bench):
     """WCB-WP16 row 4. saveLearnedPeers stores the membership mask with the octets it was saved under
     (WCB.ino:9169-9180); loadLearnedPeers drops a table whose octets differ from the running ones and clears the
@@ -1075,7 +1102,12 @@ def fingerprint_discard(bench):
                         problems.append(f"RESTORE NOT CONFIRMED ({(str(e).splitlines() or [repr(e)])[0]}): {restore}")
         finally:
             if back:                                   # the discard cleared the table: put the learned peers back
-                _readd(w, learned, problems)
+                try:
+                    came = _watch_relearn(bench, w, learned)
+                except AssertionError as e:            # a watch that could not read W1 still puts every peer back
+                    came = {}
+                    bench.note(f"the re-learn watch stopped: {(str(e).splitlines() or [repr(e)])[0]}")
+                _readd(w, [n for n in learned if n not in came], problems)
                 _peers_online(bench, w, strict=False)
         if back:
             w.run("?DEBUG,ETM,ON")
