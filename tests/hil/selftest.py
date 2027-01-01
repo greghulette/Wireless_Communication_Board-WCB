@@ -8752,9 +8752,20 @@ class NaviBootModel(NaviModel):
             out += [f"[WCB_Client] ERROR: device_id {net['deviceId']} is out of range (1–20)",
                     "[WCB] ERROR: wcb->begin() failed — check WCB Network settings in GUI"]
         else:
+            # WCB_Client 1.20.1 _loadLearnedPeers: the learned table (one peer) belongs to the octets it was saved under;
+            # a boot under others keeps it and loads nothing, and the next boot back on them restores it.
+            here = (net["macOct2"] & 0xFF, net["macOct3"] & 0xFF)
+            if getattr(self, "peers_at", None) is None:
+                self.peers_at = here
+            if "peers_wiped" in self.mut and here != self.peers_at:    # WCB_Client before 1.20.1: cleared, silent
+                self.peers_at = ("wiped",)
+            peers = (["[WCB_Client] restored 1 learned peer(s)"] if here == self.peers_at else
+                     [] if self.peers_at == ("wiped",) else
+                     ["[WCB_Client] learned-peer table saved under other octets (%02X:%02X) - kept, not loaded"
+                      % self.peers_at])
             out += (["[WCB_Client] SoftAP detected — running WIFI_AP_STA, ESP-NOW sharing the AP's radio channel"]
                     if ap else []) + [
-                "[WCB_Client] MAC set to 02:00:00:00:00:14", "[WCB_Client] restored 1 learned peer(s)",
+                "[WCB_Client] MAC set to 02:00:00:00:00:14"] + peers + [
                 f"[WCB_Client] Joined WCB network as device ID {net['deviceId']} (quantity={net['quantity']}, oct2=0x00, "
                 f"oct3=0x00)", f'[WCB_Client] WDP identity set: type="NaviCore" fw="{self.FW}"',
                 f"[WCB] Joined network as device ID {net['deviceId']} (quantity={net['quantity']})"]
@@ -9232,7 +9243,7 @@ def t_ncboot_ncota_against_model(tmp):
     res, model, x = _run_boot_suite(tmp)
     bad = [f"{tid}: {r['status']} (expected {'FAIL' if tid in NCBOOT_SHOULD else 'PASS'}) {r['detail'][:400]}"
            for tid, r in res.items() if r["status"] != ("FAIL" if tid in NCBOOT_SHOULD else "PASS")]
-    assert len(res) == x["count"] == 20, (len(res), x["count"])          # 20: ncboot.reboots_clean (2026-10-07)
+    assert len(res) == x["count"] == 21, (len(res), x["count"])   # 21: ncboot.learned_peers_kept_other_octets (2027-01-01)
     assert not bad, "\n".join(bad)
     for tid in NCBOOT_SHOULD:
         assert "(should, D-NC" in res[tid]["detail"], (tid, res[tid]["detail"][:200])
@@ -9272,6 +9283,7 @@ NCBOOT_MUTATIONS = (
     ("ncboot.new_peer_after_boot", "grace_fixed", "PASS", ""),
     ("ncboot.mesh_reboot", "reboot_acked", "PASS", ""),
     ("ncboot.boardtype2_mismatch", "boardtype_unclamped", "FAIL", "boardType 2 is stored as sent"),
+    ("ncboot.learned_peers_kept_other_octets", "peers_wiped", "FAIL", "did not print"),   # WCB_Client < 1.20.1
 )
 
 
