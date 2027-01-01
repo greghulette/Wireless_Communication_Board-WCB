@@ -2388,6 +2388,13 @@ back-to-back joins (scratch run `20260929-054530`, the first right after a W1 re
 /renew` at 20 s (`20260929-055154`). Two WebSocket tests failed on it in `20260929-054022`, when they waited 25 s. The
 same PC got a lease from W2's access point in 1.4 s.
 
+**Evidence, 2026-12-31 (the Mac bench, a TP-Link adapter moved by the Realtek utility).** Over the two full runs
+`20261231-085118` and `20261231-174910`, 30 moves to W1's access point were proved 6.3-66.5 s after the click (medians
+9.6 and 8.8 s; five took 28-66 s), and three failed two clicks in ~90 s: after the first the adapter was back on a
+192.168.4.1 that was not W1's, after the second it held no 192.168.4.x lease for 45 s. The harness now clicks a third
+time, and a marker that never reaches W1 is reported with W1's own station count (`hil/wlan.py` `_realtek_move`,
+s28 `_w1_identify`).
+
 **Cause (not found).** One candidate: the ESP-IDF DHCP server allocates its message and every reply from the heap
 (`handle_dhcp`, `send_offer`/`send_ack`/`send_nak` in `dhcpserver.c`) and drops the message when that fails, and a
 Windows client's first seconds on a network are a burst of multicast (IPv6 neighbour discovery, mDNS, LLMNR, SSDP), each

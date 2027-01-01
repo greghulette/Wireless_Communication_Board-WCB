@@ -857,7 +857,7 @@ def _realtek_left(reach, timeout=REALTEK_LEAVE_S):
     return False
 
 
-REALTEK_CLICKS = 3        # clicks one move may take: two that took (the waits below), plus one that did not
+REALTEK_CLICKS = 4        # clicks one move may take: three that took (the waits below), plus one that did not
 
 
 def _realtek_move(bench, name, ssid, whose, reach, identify):
@@ -871,9 +871,14 @@ def _realtek_move(bench, name, ssid, whose, reach, identify):
     Before each click any join dialog the utility has open is cancelled, and after a click that did not prove the board
     the dialogs are looked at again: one asking for `ssid`'s password means the utility has none saved for it (it
     dropped WCB1's after a failed join, 2026-10-14), so the move stops there and says so - the harness never types a
-    password. On 2026-12-22 a dialog for a network nothing here chose had sat open since the night before."""
+    password. On 2026-12-22 a dialog for a network nothing here chose had sat open since the night before.
+    A third click that took gets the full wait again: a join to W1's access point that took (#110, a slow lease) has
+    needed 39-66 s after the click, and twice in two full runs a move failed both waits - the first click's adapter
+    back on another 192.168.4.1 (the marker never reached W1), the second's with no lease in 45 s - where the next
+    test's move took 11.5 s (ws.token_wrong_closes, run 20261231-174910; wifi.pc_joins_ap_ws, ws.backup_over_ws,
+    20261231-085118)."""
     t0 = time.monotonic()
-    waits, said = [REALTEK_JOIN_S / 2, REALTEK_JOIN_S], []
+    waits, said = [REALTEK_JOIN_S / 2, REALTEK_JOIN_S, REALTEK_JOIN_S], []
     asked = (f"the Realtek utility asked for {whose} network's password, so it has none saved for it (cancelled; "
              f"choose that network once in the Realtek menu and type it there - the harness never types a password)")
     for click in range(1, REALTEK_CLICKS + 1):

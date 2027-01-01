@@ -1013,6 +1013,15 @@ def _note_w1_radio_away(bench, w, mark, noted):
                                                               if kinds else "no channel-sync search or move"))
 
 
+def _w1_stations(w):
+    """W1's own count of stations on its access point, in words, for a join that was not proved: 0 says the adapter is
+    on another board's 192.168.4.1, 1 that it is on W1's but W1's WebSocket did not take the marker (#110)."""
+    try:
+        return f"W1 counts {_status(w).get('Clients', '?')} station(s) on its access point"
+    except AssertionError as e:
+        return f"W1's ?WIFI: {e}"
+
+
 def _w1_identify(w):
     """pc_on_ap's identify for W1's access point: None when a ;S0 marker sent to ws://192.168.4.1/ws through the
     adapter comes out on W1's own USB console, else what happened instead. Every board's access point is 192.168.4.1,
@@ -1032,7 +1041,8 @@ def _w1_identify(w):
                 w.dev.expect(rf"^{mk}", timeout=3, since=m)
                 return None
             except AssertionError:
-                return "a ;S0 marker sent to ws://192.168.4.1/ws never came out on W1's console"
+                return ("a ;S0 marker sent to ws://192.168.4.1/ws never came out on W1's console "
+                        f"({_w1_stations(w)})")
         except OSError as e:
             return f"the socket to 192.168.4.1 failed ({e})"
         finally:
