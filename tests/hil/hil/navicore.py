@@ -67,6 +67,9 @@ def _kv(text):
     return dict(kv.split("=", 1) for kv in text.split(",") if "=" in kv)
 
 
+CONFIG_TRIES = 3     # GET_CONFIG asks in all when the CONFIG line comes back cut (NaviCore.config)
+
+
 def _json_or_none(text):
     try:
         return json.loads(text)
@@ -299,6 +302,7 @@ SBUS_FULL_FPS = 90
 class NaviCore:
     def __init__(self, dev):
         self.dev = dev
+        self.config_cuts = 0       # CONFIG lines that came back cut and were asked for again (config)
 
     # ------------------------------------------------------------ transport
     def json_cmd(self, obj, reply_pattern, timeout=3.0):
@@ -394,17 +398,20 @@ class NaviCore:
         """GET_CONFIG's data: a dict, or with raw=True the exact JSON text NaviCore printed, for byte comparisons (the
         INF3 guard). One line of tens of KB that holds the mesh and AP passwords: never quote it. rcConfigToJSON
         prints a top-level {"type":"ERROR"...} instead when it overflowed (NaviCore.ino:3845-3859); this then times
-        out, as it always did. raw=True checks the text parses: the 8 KB TX ring drops the tail of a write the host
-        does not drain in 50 ms (:4500-4530)."""
-        got = self.json_cmd({"type": "GET_CONFIG"}, r'^\{"type":"CONFIG","data":', timeout=timeout)
-        if not raw:
-            return json.loads(got.string)["data"]
-        text = got.string
-        body = text[got.end():-1] if text.endswith("}") else None
-        if body is None or _json_or_none(body) is None:
-            raise AssertionError(f"GET_CONFIG: the CONFIG line ({len(text)} chars) is not whole - cut short in "
-                                 f"NaviCore's USB TX ring?")
-        return body
+        out, as it always did. The 8 KB TX ring drops the tail of a write the host does not drain in 50 ms
+        (:4500-4530), so a line that does not parse is asked for again, up to CONFIG_TRIES in all (a read: it changes
+        nothing): full run 20261231-174910's sbus.test_verbs got one cut at 8,255 characters."""
+        for k in range(CONFIG_TRIES):
+            got = self.json_cmd({"type": "GET_CONFIG"}, r'^\{"type":"CONFIG","data":', timeout=timeout)
+            text = got.string
+            body = text[got.end():-1] if text.endswith("}") else None
+            data = _json_or_none(body) if body is not None else None
+            if isinstance(data, dict):
+                return body if raw else data
+            self.config_cuts += 1
+            time.sleep(0.2)
+        raise AssertionError(f"GET_CONFIG: the CONFIG line ({len(text)} chars) was not whole {CONFIG_TRIES} times - "
+                             f"cut short in NaviCore's USB TX ring?")
 
     def set_config(self, data, save_id=None, check=True, timeout=15.0):
         """SET_CONFIG with `data` (a dict, or the exact JSON text of one) -> the ACK as a dict, paced (send_paced).

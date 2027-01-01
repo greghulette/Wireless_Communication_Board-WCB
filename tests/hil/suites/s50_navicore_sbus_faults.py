@@ -34,8 +34,8 @@ from hil.nc_guard import nc_guard
 from hil.navicore import NaviCore, SBUS_FULL_FPS
 from hil.ncmesh import bridged
 from hil.runner import Skip, test
-from hil.sbus import (FLAG_FAILSAFE, FLAG_LOST, FRAME_LEN, HEADER, FOOTER, SBUS_CENTER, ReaderModel, SbusCtl, decode,
-                      glitch_bursts, reader_decodes)
+from hil.sbus import (BOOT_ROUTE, FLAG_FAILSAFE, FLAG_LOST, FRAME_LEN, HEADER, FOOTER, SBUS_CENTER, ReaderModel, SbusCtl,
+                      decode, glitch_bursts, reader_decodes)
 from suites.common import link, marker, usb_wcb
 from suites.s41_navicore_engine import FLAGS_ALL, _count, _engine_inert, _remote_slot, _wait_all
 from suites.s42_navicore_sbus_engine import (AXIS_INDEX, CMD_TARGET, Sticks, _frames, _free_channels, _free_knobs, _free_switches,
@@ -63,9 +63,9 @@ def _verbs(ctl):
 
 
 def _dirty(st):
-    """True when the test state is not what a reset leaves."""
+    """True when the test state is not what a reset leaves (the route as the image boots, BOOT_ROUTE)."""
     return bool(st.get("flags")) or not st.get("stream") or st.get("budget", -1) != -1 or st.get("sbus24") != st.get(
-        "saved24")
+        "saved24") or st.get("route", BOOT_ROUTE) != BOOT_ROUTE
 
 
 def _setup(bench):
@@ -385,7 +385,7 @@ def route_isolates(bench):
     took at boot, so NaviCore stays linked and nothing it reads moves. Only output A is seen here, through NaviCore's
     #L09: output B is checked by the Kyber tests once it is wired. The stream and flags verbs act on the routed output
     only, so with the controls on the Kyber they must not reach NaviCore. Every reply names the route; clear_faults
-    puts it back to NaviCore, and _put_back runs it."""
+    puts it back to both, as the controller boots (BOOT_ROUTE), and _put_back runs it."""
     ctl, nc, cfg, ncfg = _setup(bench)
     if not ctl.has_route():
         raise Skip("the SBUS controller has no second SBUS output: flash SBUSController's kyber-sbus image, app only")
@@ -397,8 +397,8 @@ def route_isolates(bench):
     with _sticks_inert(bench, ncfg, ch) as (g, _):
         nc = g.nc if g else nc
         try:
-            if ctl.test_state().get("route") != "navicore":
-                problems.append(f"the controller did not start routed to NaviCore: {ctl.verbs}")
+            if ctl.test_state().get("route") != BOOT_ROUTE:
+                problems.append(f"the controller did not start routed to {BOOT_ROUTE} outputs, as it boots: {ctl.verbs}")
             ctl.route("kyber")
             ctl.channel(ch, v)
             ctl.flags(FLAG_FAILSAFE)

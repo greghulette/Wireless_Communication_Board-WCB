@@ -37,6 +37,10 @@ TEST_REPLY = r'^\{"e":"test","t":"%s"'
 GLITCHES = ("truncate", "garbage", "double", "gap", "dip")    # sendGlitch's kinds; the controller checks each n
 # The "route" verb (SBUSController branch kyber-sbus): the controls on output A (S5, NaviCore), B (S4, a Kyber) or both.
 ROUTES = ("navicore", "kyber", "both")
+# What a reset gives: SBUSController 6305b4d (kyber-sbus, on the bench since 2026-11-06) boots routed to both outputs,
+# the route verb being RAM only. Full run 20261231-174910 found it so after a mid-run reset and failed two s50 tests
+# that took "navicore" for the boot route.
+BOOT_ROUTE = "both"
 
 
 # ------------------------------------------------------------------ the frame codec
@@ -451,25 +455,27 @@ class SbusCtl:
         return bool(st) and "route" in st
 
     def route(self, to):
-        """Which output carries the controls: "navicore" (output A, S5 - what a reset gives), "kyber" (output B, S4) or
-        "both". One not routed gets no input: A carries the rest frame it took at boot (NaviCore stays linked and still),
-        B sends nothing (the Kyber sees no radio). The flags, stream and glitch verbs act on the routed outputs."""
+        """Which output carries the controls: "navicore" (output A, S5), "kyber" (output B, S4) or "both" (what a reset
+        gives, BOOT_ROUTE). One not routed gets no input: A carries the rest frame it took at boot (NaviCore stays linked
+        and still), B sends nothing (the Kyber sees no radio). The flags, stream and glitch verbs act on the routed
+        outputs."""
         if to not in ROUTES:
             raise ValueError(f"unknown route {to!r} (one of {', '.join(ROUTES)})")
         return self.test_verb({"t": "route", "to": to})
 
     def clear_faults(self):
         """Put the INF8 test state back to what a reset gives - flags 0, the stream on with no budget, the saved frame
-        format, the controls routed to NaviCore - with no reset -> what it changed, as short strings ([] when nothing was
-        off, or the image has no verbs: then only the probe went out). A "ch" value is not its business: it lasts until a
-        control writes that channel (center_all, reassert_switches); a frame format put back resets the channels anyway."""
+        format, the controls routed as the image boots (BOOT_ROUTE) - with no reset -> what it changed, as short strings
+        ([] when nothing was off, or the image has no verbs: then only the probe went out). A "ch" value is not its
+        business: it lasts until a control writes that channel (center_all, reassert_switches); a frame format put back
+        resets the channels anyway."""
         st = self.test_state()
         if st is None:
             return []
         done = []
-        if st.get("route", "navicore") != "navicore":
-            self.route("navicore")
-            done.append(f"the controls routed back to NaviCore (were {st['route']})")
+        if st.get("route", BOOT_ROUTE) != BOOT_ROUTE:
+            self.route(BOOT_ROUTE)
+            done.append(f"the controls routed to {BOOT_ROUTE} outputs again, as the image boots (were {st['route']})")
         if st.get("flags"):
             self.flags(0)
             done.append(f"flags {st['flags']:#04x} -> 0")

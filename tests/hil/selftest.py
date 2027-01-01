@@ -1062,7 +1062,7 @@ class FakeInf8:
         self.verbs, self.saved = verbs, []
         self.st = {"flags": 0, "stream": True, "budget": -1, "sbus24": True, "saved24": True}
         if route:
-            self.st["route"] = "navicore"
+            self.st["route"] = "both"          # as SBUSController 6305b4d boots (hil/sbus.py BOOT_ROUTE)
         self.cfg = cfg or {"e": "cfg", "fwver": "sbus-9.9", "sbus24": True, "rx": 1, "ry": 2, "ly": 3, "lx": 4,
                            "sw": [{"c": 5, "pos": 2}, {"c": 17, "pos": 0}], "btn": [], "tr": []}
 
@@ -12263,7 +12263,7 @@ def t_sbusfault_suite_against_model(tmp):
     for tid in ("sbus.failsafe_deferred_tap", "sbus.frame_stop_held_press"):
         assert res[tid]["detail"].startswith("(should, D-NC21)"), (tid, res[tid]["detail"][:300])
     assert world.st == {"flags": 0, "stream": True, "budget": -1, "sbus24": True, "saved24": True,
-                        "route": "navicore"} and not world.saved, \
+                        "route": "both"} and not world.saved, \
         (world.st, world.saved)
     assert model.text() == model.flash, "NaviCore's config was not left as found"
     assert not any(s in log for s in SECRETS), "a credential reached session.log"
@@ -12281,7 +12281,7 @@ def t_sbusfault_sticks_on_knobs(tmp):
     assert len(res) == len(SBUSFAULT_WANT) == 13, sorted(res)
     assert not bad, "\n".join(bad)
     assert world.st == {"flags": 0, "stream": True, "budget": -1, "sbus24": True, "saved24": True,
-                        "route": "navicore"} and not world.saved, (world.st, world.saved)
+                        "route": "both"} and not world.saved, (world.st, world.saved)
     assert model.text() == model.flash, "NaviCore's config was not left as found"
     assert '"J1":{"channel":23' in model.flash.replace(" ", ""), "J1 is not on CH23 in the model"
 
@@ -14001,6 +14001,46 @@ def t_realtek_move_reclicks(tmp):
 
 
 TESTS += [t_realtek_move_reclicks]       # a Realtek click that left the adapter where it was gets another at once
+
+
+def t_navicore_config_retries(tmp):
+    """hil/navicore.py NaviCore.config: a CONFIG line cut short in NaviCore's TX ring (full run 20261231-174910's
+    sbus.test_verbs got one cut at 8,255 characters and died on a JSONDecodeError) is asked for again, raw or not, and
+    counted in config_cuts; CONFIG_TRIES cut lines in a row raise AssertionError naming only the length."""
+    import re as _re
+    from hil import navicore as N
+    whole = '{"type":"CONFIG","data":{"a":1,"wifiPassword":"hunter2x"}}'
+    cut = whole[:30]
+
+    class Dev:
+        def __init__(self, lines):
+            self.lines, self.sent = list(lines), []
+
+        def mark(self):
+            return 0
+
+        def send(self, text):
+            self.sent.append(text)
+
+        def expect(self, pattern, timeout=0, since=None):
+            return _re.match(pattern, self.lines.pop(0))
+
+    saved = N.time.sleep
+    N.time.sleep = lambda s: None
+    try:
+        nc = N.NaviCore(Dev([cut, whole]))
+        assert nc.config() == {"a": 1, "wifiPassword": "hunter2x"} and nc.config_cuts == 1, nc.config_cuts
+        nc = N.NaviCore(Dev([cut, cut, whole]))
+        assert nc.config(raw=True) == '{"a":1,"wifiPassword":"hunter2x"}' and nc.config_cuts == 2
+        d = Dev([cut] * N.CONFIG_TRIES)
+        e = _raises(lambda: N.NaviCore(d).config())
+        assert f"({len(cut)} chars) was not whole {N.CONFIG_TRIES} times" in str(e) and "hunter2x" not in str(e), e
+        assert d.sent == ['{"type":"GET_CONFIG"}'] * N.CONFIG_TRIES and not d.lines, d.sent
+    finally:
+        N.time.sleep = saved
+
+
+TESTS += [t_navicore_config_retries]     # a CONFIG line cut in NaviCore's TX ring is asked for again
 
 
 def t_serial_open_timeout(tmp):
